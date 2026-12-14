@@ -72,7 +72,8 @@ CORNERS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def stamp_text(when_utc: Any, offset_hours: float = 0.0) -> str:
+def stamp_text(when_utc: Any, offset_hours: float = 0.0, *,
+               format: str = "minute", show_zone: bool = True) -> str:
     """The caption for one instant: ``2026-10-16 14:35 UTC+8h``.
 
     The offset is the *page's* time zone, not the machine's: the boxes the
@@ -86,11 +87,14 @@ def stamp_text(when_utc: Any, offset_hours: float = 0.0) -> str:
     if not math.isfinite(offset):
         offset = 0.0
     local = moment + timedelta(hours=offset)
-    return (
-        f"{local.year:04d}-{local.month:02d}-{local.day:02d} "
-        f"{local.hour:02d}:{local.minute:02d} "
-        f"UTC{'+' if offset >= 0 else '-'}{abs(offset):g}h"
-    )
+    clock = f"{local.hour:02d}:{local.minute:02d}"
+    if format in ("second", "time"):
+        clock += f":{local.second:02d}"
+    if format != "time":
+        clock = f"{local.year:04d}-{local.month:02d}-{local.day:02d} {clock}"
+    if show_zone:
+        clock += f" UTC{'+' if offset >= 0 else '-'}{abs(offset):g}h"
+    return clock
 
 
 def _as_utc(value: Any) -> datetime:
@@ -181,6 +185,11 @@ def stamp_frame(
     margin_px: int = 16,
     scale: Optional[int] = None,
     colour: float = 1.0,
+    bold: bool = False,
+    text_rgb: Optional[Tuple[int, int, int]] = None,
+    stroke_rgb: Tuple[int, int, int] = (0, 0, 0),
+    stroke_px: int = 0,
+    linear_light: bool = False,
 ) -> np.ndarray:
     """Return a copy of *image* with *text* written into one corner.
 
@@ -216,9 +225,49 @@ def stamp_frame(
     left = margin if horizontal == "left" else max(0, width - margin - text_w)
     top = margin if vertical == "top" else max(0, height - margin - text_h)
 
+    if bold or text_rgb is not None or stroke_px:
+        return _styled_stamp(values, text, left, top, step, bold=bold,
+                             text_rgb=text_rgb, stroke_rgb=stroke_rgb,
+                             stroke_px=max(0, int(stroke_px)), linear_light=linear_light)
     coverage = np.zeros((height, width, 1), dtype=np.float32)
     _rasterise(coverage[:, :, 0], text, left, top, step)
     return _composite(values, coverage, float(colour))
+
+
+def _styled_stamp(values, text, left, top, step, *, bold, text_rgb,
+                  stroke_rgb, stroke_px, linear_light):
+    """Paint a tight glyph mask so outlining does not need full-frame passes."""
+    width, height = text_size(text, step)
+    pad = stroke_px + int(bold)
+    mask = np.zeros((height + 2 * pad, width + 2 * pad), dtype=bool)
+    _rasterise(mask, text, pad, pad, step)
+    if bold:
+        mask[:, 1:] |= mask[:, :-1].copy()
+    border = mask.copy()
+    for _ in range(stroke_px):
+        ink = border.copy()
+        border[1:] |= ink[:-1]
+        border[:-1] |= ink[1:]
+        border[:, 1:] |= ink[:, :-1]
+        border[:, :-1] |= ink[:, 1:]
+    x, y = left - pad, top - pad
+    x0, x1 = max(0, x), min(values.shape[1], x + mask.shape[1])
+    y0, y1 = max(0, y), min(values.shape[0], y + mask.shape[0])
+    out = values.copy()
+    if x0 >= x1 or y0 >= y1:
+        return out
+    target = out[y0:y1, x0:x1]
+    crop = np.s_[y0-y:y1-y, x0-x:x1-x]
+    for coverage, rgb in ((border & ~mask, stroke_rgb), (mask, text_rgb or (255, 255, 255))):
+        ink = np.asarray(rgb, dtype=float) / 255.0
+        if target.shape[2] == 1:
+            ink = np.array([ink @ (0.2126, 0.7152, 0.0722)])
+        if np.issubdtype(target.dtype, np.integer):
+            ink = np.rint(ink * np.iinfo(target.dtype).max)
+        elif linear_light:
+            ink = np.where(ink <= 0.04045, ink / 12.92, ((ink + 0.055) / 1.055) ** 2.4)
+        target[:, :, :ink.size][coverage[crop]] = ink
+    return out
 
 
 def _composite(values: np.ndarray, coverage: np.ndarray, colour: float) -> np.ndarray:

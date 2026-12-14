@@ -57,7 +57,7 @@ function makeElement(id) {
     removeAttribute(name) { delete this.attributes[name]; },
     appendChild() {},
     setPointerCapture() {},
-    getContext() { return { clearRect() {}, drawImage() {}, save() {}, restore() {} }; },
+    getContext() { return { setTransform() {}, clearRect() {}, drawImage() {}, save() {}, restore() {} }; },
     // A canvas's backing store and its CSS box are separate things, and the
     // label layer depends on the difference: rectWidth simulates a picture
     // displayed smaller than it was rendered.
@@ -70,6 +70,7 @@ function makeElement(id) {
 
 const elements = new Map();
 const document = {
+  createElement: makeElement,
   getElementById(id) {
     if (!elements.has(id)) elements.set(id, makeElement(id));
     return elements.get(id);
@@ -121,6 +122,7 @@ const EXPORTS = ['state', 'pixelToLonLat', 'lonLatToPixel', 'projectSelenographi
   'cameraBasis', 'diskSmoothPx', 'smoothImage', 'rulerGeometry', 'rulerText', 'defaultRulerKm',
   'applyLabelEdits', 'labelKey', 'labelEdits', 'labelHidden', 'diskKmPerFramePixel',
   'regionLonLatToPixel', 'regionPixelToLonLat', 'regionCamera',
+  'diskSkyCamera', 'diskMoonBelowHorizon', 'diskSkyScales', 'skySunFraming', 'skyTrackTurns', 'skyAzText', 'skyElText',
   'curveProjection', 'curveEqualAspect', 'curveEqualize', 'curveTargetView'];
 
 const { check, near, finish } = createRunner();
@@ -867,6 +869,13 @@ console.log('');
     view.getUint16(ifd, true));
   check('the file ends with a null next-IFD pointer',
     view.getUint32(ifd + 2 + 12 * 12, true) === 0);
+
+  const large = new DataView(T.encodeTiff(new Uint8ClampedArray(301 * 299 * 4), 301, 299));
+  const largeIfd = large.getUint32(4, true);
+  const bits = large.getUint32(largeIfd + 2 + 2 * 12 + 8, true);
+  check('a large TIFF aligns its directory and stores a full 32-bit RGB bit-depth offset',
+    largeIfd % 2 === 0 && bits > 65535
+    && [0, 2, 4].every(offset => large.getUint16(bits + offset, true) === 8));
 }
 
 {
@@ -1449,4 +1458,96 @@ console.log('curve axes');
     && !T.curveEqualAspect({ kind: 'earthshine' }));
 }
 
-finish();
+// Exercise the real, hash-checked atlas decoder using local assets only.
+// Preparing a scene does not require a canvas or GPU.
+async function testAtmosphere() {
+  const {displayExposure} = await import('./static/cerulea/exposure.js');
+  const {CeruleaSky} = await import('./static/cerulea/sky.js');
+  const renderer = Object.create(CeruleaSky.prototype);
+  const original = globalThis.fetch;
+  globalThis.fetch = async url => new Response(await require('node:fs/promises').readFile(url));
+  try {
+    const prepare = (sunElevation, settings = {}) => renderer.prepare({sunElevation, ...settings});
+    const scene = await prepare(-6);
+    const auto = sky => displayExposure(sky, true, 'auto', 0);
+    const night = await prepare(-90);
+    check('day and night use one exposure for sky and transmitted Moon',
+      near(auto(scene), scene.referenceExposure) && near(auto(scene), auto(night))
+      && near(auto({...scene, observationExposure: .05}), .05));
+    check('manual EV and native example metering are independent of observation auto exposure',
+      displayExposure(scene, true, 'fixed', 1) === 2
+      && near(displayExposure(scene, false, 'auto', 0), scene.autoExposure)
+      && near(displayExposure(scene, true, 'auto', 1), 2 * auto(scene)));
+    check('atlas overlap reaches each endpoint continuously, and the original example is unchanged',
+      !(await prepare(-4)).dusk && near((await prepare(-5)).dusk.weight, .5)
+      && scene.dusk.weight === 1 && !(await prepare(-6, {example: true})).dusk);
+    const zenith = sky => 683 * sky.dusk.data[4 * sky.dusk.width * (sky.dusk.height - 1) + 1];
+    const nine = await prepare(-9), twelve = await prepare(-12);
+    check('default clear zenith agrees with the Cerulea deep twilight reference within its published intervals',
+      near(zenith(nine), .013471, .013471 * .023) && near(zenith(twelve), .000932, .000932 * .097));
+    check('solar twilight darkens through nautical and astronomical night without a frozen horizon',
+      zenith(scene) > zenith(nine) && zenith(nine) > zenith(twelve)
+      && zenith(twelve) > zenith(await prepare(-18)) && night.dusk.data.every(v => v === 0)
+      && nine.dusk.data[4 * 20 * nine.dusk.width + 1] > nine.dusk.data[4 * (21 * nine.dusk.width - 1) + 1]);
+    check('ozone and aerosol change the simulated deep twilight',
+      zenith(await prepare(-9, {ozone: 0})) > zenith(nine)
+      && zenith(await prepare(-9, {aod: .3})) !== zenith(nine));
+    for (const h of [-24, -18, -12, -9, -6.5]) {
+      const a = await prepare(h - .0001), b = await prepare(h + .0001);
+      check('smooth angular radiance across solar height ' + h,
+        a.dusk.data.every((v, i) => Math.abs(v - b.dusk.data[i]) < 1e-8 + v * .002));
+    }
+    const {mapping, rays, size} = night.solarThroughput;
+    const straight = (await prepare(-9, {refraction: 0})).solarThroughput;
+    const enhanced = (await prepare(-9, {refraction: 1.5})).solarThroughput;
+    check('straight rays, standard atmospheric refraction, and enhanced refraction',
+      straight.mapping.apparent(0) === 0 && near(mapping.horizon, -.550755, 1e-5)
+      && enhanced.mapping.apparent(0) > mapping.apparent(0)
+      && mapping.apparent(0) > .45 && mapping.apparent(0) < .49);
+    for (const profile of [straight, night.solarThroughput, enhanced]) {
+      const map = profile.mapping;
+      check('inverse altitude map including the hidden limb at strength ' + map.strength,
+        [-90, -20, -1, -.6, -.05, 0, .05, .3, 1, 3, 20, 70, 89.999, 90].every(alt =>
+          near(map.geometric(map.apparent(alt)), alt, 1e-7)));
+    }
+    const light = i => .2126 * rays[4*i] + .7152 * rays[4*i+1] + .0722 * rays[4*i+2];
+    const indices = [0, .1, .5, 1, 2, 3, 5, 8, 12, 20, 45, 90].map(h =>
+      Math.round(Math.sqrt(h/90) * (size - 1)));
+    check('transmitted crescent luminance decreases all the way to moonset',
+      indices.every((index, j) => j === 0 ? light(index) > 0 : light(index) > light(indices[j - 1])));
+    const disk = {mapping, settings: {framing: 'disk'},
+      moon: {moonElevation: -.5, angularDiameter: .51, moonAzimuth: 315, radiusFraction: .47}};
+    const camera = T.diskSkyCamera({imageSize: 512, x: 300, y: 300}, disk);
+    const [sx, sy] = T.diskSkyScales(disk);
+    check('camera follows the refracted centre and the vertical disk is foreshortened',
+      near(camera.elevation, mapping.apparent(-.5)) && camera.azimuth === 315
+      && Math.abs(sx - 1) < .001 && sy > .8 && sy < .88);
+    check('the visible upper limb controls moonset, including the refraction switch',
+      !T.diskMoonBelowHorizon(disk) && T.diskMoonBelowHorizon({...disk, mapping: straight.mapping})
+      && T.diskMoonBelowHorizon({...disk, moon: {...disk.moon, moonElevation: -.85}}));
+    const full = {moonElevation: 30, moonIrradianceRatio: 2e-6};
+    const moonlight = await renderer.moonlight(night, full);
+    const half = await renderer.moonlight(night, {...full, moonIrradianceRatio: 1e-6});
+    check('moonlit sky uses actual phase irradiance and vanishes below the illuminated atmosphere',
+      moonlight.atlases.length === 4 && moonlight.scale === 2 * half.scale
+      && !(await renderer.moonlight(night, {...full, moonElevation: -10})));
+    check('solar framing fades at the chart cutoff',
+      T.skySunFraming({moon: {azimuth_deg: 180}, sun: {azimuth_deg: 210, elevation_deg: -17.999}}) < 1e-6);
+    const north = T.skyTrackTurns({moon: {azimuth_deg: 1}, sun: {azimuth_deg: 352}},
+      disk, {azMin: 340, azMax: 380});
+    check('a locked north-facing chart keeps both tracks on the right turn',
+      north.moon === 360 && north.sun === 0);
+    check('subdegree horizon views retain the spacing and sign of axis ticks',
+      T.skyElText(-.199999999, .1) === '-0.2°' && T.skyAzText(359.8, .2) === '359.8°'
+      && T.skyAzText(360.2, .2) === '0.2°');
+    check('high daylight and the solar nadir are both valid instants',
+      (await prepare(90)).sunElevation === 90 && night.sunElevation === -90);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+testAtmosphere().then(finish).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

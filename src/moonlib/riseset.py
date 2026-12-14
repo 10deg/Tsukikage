@@ -1,38 +1,21 @@
-"""Moonrise, transit (culmination) and moonset.
+"""Moonrise, upper transit and moonset for the nearest lunar passage.
 
-Semantics — a deliberate fix
-----------------------------
-The legacy implementation searched each event independently over a fixed
-48-hour window: the last moonrise *before* the reference instant, the first
-moonset *after* it, and the globally highest transit anywhere in the window.
-Those three could belong to different diurnal cycles.
-
-Here the **transit nearest the reference instant** defines the cycle.  The
-moonrise reported is the last rise at or before that transit and the moonset is
-the first set at or after it, so ``rise <= transit <= set`` always holds and the
-three describe one physical passage of the Moon.  ``next_rise`` and
-``next_set`` are additionally provided relative to the reference instant, which
-is what a user interface usually wants to display.
-
-Rise/set convention
--------------------
-``observational`` (default) places the Moon's **centre** at +0.125°, which
-corresponds to the upper limb touching the visible horizon once atmospheric
-refraction (~34′), the semi-diameter (~15.5′) and the horizontal parallax
-(~57′) are accounted for — the USNO/JPL convention.  ``geometric`` uses a
-centre elevation of 0° with no atmosphere.
+The default follows Stellarium's definition: the Moon's refracted upper limb
+touches the horizon at rise/set, and its centre crosses the local meridian at
+transit. Station-centred elevations already include parallax.
 """
 
 from __future__ import annotations
 
 import enum
 import math
-from typing import Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, Literal, Tuple
 
 import numpy as np
 
 from .errors import MoonlibError
-from .frames import az_el, geometric_position
+from .frames import az_el
 from .kernels import kernel_session
 from .models import RiseSetEvents, TransitDetails
 from .numerics import bisect_root, golden_minimum
@@ -41,66 +24,118 @@ from .timeutil import SECONDS_PER_HOUR, to_et, to_utc, utc_now
 
 __all__ = [
     "RiseSetMode",
+    "RiseSetOptions",
     "RISE_SET_THRESHOLD_DEG",
     "rise_set_transit",
     "transit_details",
 ]
 
-#: Centre-elevation thresholds (degrees) for the two rise/set conventions.
+#: Historical fixed thresholds, retained for callers that imported them.
+#: Observational rise/set now uses the time-dependent upper limb.
 RISE_SET_THRESHOLD_DEG = {
     "observational": 0.125,
     "geometric": 0.0,
 }
 
+# Stellarium's inverse refraction evaluated at apparent altitude 0°, with
+# the refraction model's standard pressure (1013 hPa) and temperature (10 °C).
+_HORIZON_REFRACTION_DEG = 34.341 / 60.0 * (1013.0 / 1010.0)
+_FIXED_ANGULAR_RADIUS_DEG = 34.0 / 120.0
+_PASSAGE_HALF_WIDTH_S = 13.0 * SECONDS_PER_HOUR
+
 
 class RiseSetMode(str, enum.Enum):
-    """Rise/set elevation convention."""
+    """Presets used when no explicit rise/set options are provided."""
 
     OBSERVATIONAL = "observational"
     GEOMETRIC = "geometric"
 
     @property
     def threshold_deg(self) -> float:
+        """Historical fixed threshold; observational calculations are dynamic."""
         return RISE_SET_THRESHOLD_DEG[self.value]
 
 
-# ---------------------------------------------------------------------------
-# internal sampling helpers
-# ---------------------------------------------------------------------------
-def _elevation(et: float, observer: Observer) -> float:
-    return az_el("MOON", et, observer).elevation_deg
+@dataclass(frozen=True)
+class RiseSetOptions:
+    """Select the lunar limb, diameter, horizon refraction and transit definition.
+
+    ``fixed_34_arcmin`` is a full lunar diameter. The diameter is used only
+    for ``upper_limb``. ``refraction`` applies a standard horizon correction to
+    rise/set; the reported elevations remain geometric.
+    """
+
+    limb: Literal["upper_limb", "center"] = "upper_limb"
+    diameter: Literal["apparent", "fixed_34_arcmin"] = "apparent"
+    refraction: bool = True
+    transit: Literal["meridian", "highest"] = "meridian"
+
+    def __post_init__(self) -> None:
+        if self.limb not in ("upper_limb", "center"):
+            raise MoonlibError(f"Unknown rise/set limb: {self.limb!r}.")
+        if self.diameter not in ("apparent", "fixed_34_arcmin"):
+            raise MoonlibError(f"Unknown rise/set diameter: {self.diameter!r}.")
+        if not isinstance(self.refraction, bool):
+            raise MoonlibError("Rise/set refraction must be a boolean.")
+        if self.transit not in ("meridian", "highest"):
+            raise MoonlibError(f"Unknown transit definition: {self.transit!r}.")
 
 
-def _elevation_grid(ets: np.ndarray, observer: Observer) -> np.ndarray:
-    """Elevation of the Moon over a grid of ephemeris times (degrees)."""
-    out = np.empty(ets.size, dtype=float)
-    for index, et in enumerate(ets):
-        out[index] = _elevation(float(et), observer)
-    return out
+def _angular_radius_deg(radius_km: float, distance_km: float) -> float:
+    return math.degrees(math.asin(radius_km / distance_km))
 
 
-def _refine_transit(
-    observer: Observer, low: float, high: float
-) -> Tuple[float, float]:
-    """Golden-section refinement of the elevation maximum inside a bracket."""
-    return golden_minimum(
-        lambda t: -_elevation(t, observer), low, high, tol=1e-3, max_iter=80
+def _meridian_east(et: float, observer: Observer) -> float:
+    horizontal = az_el("MOON", et, observer)
+    # East component of the unit direction, continuous through zenith and the
+    # azimuth wrap. It changes from positive to negative at upper transit.
+    return math.cos(math.radians(horizontal.elevation_deg)) * math.sin(
+        math.radians(horizontal.azimuth_deg)
     )
 
 
-def _crossing(
-    observer: Observer,
-    threshold: float,
-    low: float,
-    high: float,
-) -> Optional[float]:
-    """Refine a threshold crossing inside ``[low, high]``."""
-    try:
-        return bisect_root(
-            lambda t: _elevation(t, observer) - threshold, low, high, tol=1e-3
-        )
-    except ValueError:
-        return None
+def _crossings(
+    function: Callable[[float], float], grid: np.ndarray, samples: np.ndarray,
+    *, rising: bool,
+) -> list[float]:
+    above = samples >= 0.0
+    brackets = np.flatnonzero((~above[:-1] & above[1:]) if rising
+                              else (above[:-1] & ~above[1:]))
+    return [bisect_root(function, float(grid[i]), float(grid[i + 1]), tol=1e-3)
+            for i in brackets]
+
+
+def _transit(
+    observer: Observer, reference: float, step: float, definition: str,
+) -> Tuple[float, float]:
+    start = reference - _PASSAGE_HALF_WIDTH_S
+    end = reference + _PASSAGE_HALF_WIDTH_S
+    grid = np.arange(start, end + step, step)
+    if definition == "meridian":
+        def east(t: float) -> float:
+            return _meridian_east(t, observer)
+
+        samples = np.array([east(float(t)) for t in grid])
+        crossings = _crossings(east, grid, samples, rising=False)
+        instant = min(crossings, key=lambda t: abs(t - reference))
+        return instant, az_el("MOON", instant, observer).elevation_deg
+
+    def negative_elevation(t: float) -> float:
+        return -az_el("MOON", t, observer).elevation_deg
+
+    samples = np.array([negative_elevation(float(t)) for t in grid])
+    candidates = np.flatnonzero(
+        (samples[1:-1] <= samples[:-2]) & (samples[1:-1] <= samples[2:])
+    ) + 1
+    if not candidates.size:
+        candidates = [int(np.argmin(samples))]
+    best = min(
+        (golden_minimum(negative_elevation, float(grid[max(0, i - 1)]),
+                        float(grid[min(grid.size - 1, i + 1)]), tol=1e-3)
+         for i in candidates),
+        key=lambda result: abs(result[0] - reference),
+    )
+    return best[0], -best[1]
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +146,7 @@ def rise_set_transit(
     when=None,
     mode: "RiseSetMode | str" = RiseSetMode.OBSERVATIONAL,
     *,
+    options: RiseSetOptions | None = None,
     transit_step_s: float = 600.0,
     event_step_s: float = 240.0,
     search_hours: float = 30.0,
@@ -126,6 +162,9 @@ def rise_set_transit(
         Defaults to now.
     mode
         ``'observational'`` (default) or ``'geometric'``.
+    options
+        Explicit conventions. The geometric preset otherwise uses the lunar
+        centre with refraction off; both presets use meridian transit.
     transit_step_s
         Coarse step used to locate the transit (seconds).
     event_step_s
@@ -143,98 +182,51 @@ def rise_set_transit(
         ``next_rise_utc`` is the first future rise after the cycle's rise.
     """
     observer = Observer.from_value(observer)
-    if isinstance(mode, RiseSetMode):
-        resolved_mode = mode
-    else:
-        try:
-            resolved_mode = RiseSetMode(mode)
-        except ValueError as exc:
-            raise MoonlibError(
-                f"Unknown rise/set mode {mode!r}; use 'observational' or 'geometric'."
-            ) from exc
-    threshold = resolved_mode.threshold_deg
+    try:
+        resolved_mode = RiseSetMode(mode)
+    except ValueError as exc:
+        raise MoonlibError(
+            f"Unknown rise/set mode {mode!r}; use 'observational' or 'geometric'."
+        ) from exc
+    if options is None:
+        options = (RiseSetOptions(limb="center", refraction=False)
+                   if resolved_mode is RiseSetMode.GEOMETRIC else RiseSetOptions())
+    for name, value in (("transit_step_s", transit_step_s),
+                        ("event_step_s", event_step_s), ("search_hours", search_hours)):
+        if not math.isfinite(value) or value <= 0:
+            raise MoonlibError(f"{name} must be finite and positive.")
 
     et_ref = to_et(utc_now() if when is None else when)
-
-    # ---- 1. locate the transit nearest the reference instant --------------
-    half_span = 12.6 * SECONDS_PER_HOUR
-    transit_grid = np.arange(
-        et_ref - half_span, et_ref + half_span + transit_step_s, transit_step_s
+    transit_et, transit_elevation = _transit(
+        observer, et_ref, min(transit_step_s, SECONDS_PER_HOUR), options.transit
     )
-    transit_elev = _elevation_grid(transit_grid, observer)
+    refraction = _HORIZON_REFRACTION_DEG if options.refraction else 0.0
+    radius_km = kernel_session().constants.moon_radius_km
 
-    candidates = [
-        index
-        for index in range(1, transit_grid.size - 1)
-        if transit_elev[index] >= transit_elev[index - 1]
-        and transit_elev[index] >= transit_elev[index + 1]
-    ]
-    if not candidates:
-        candidates = [int(np.argmax(transit_elev))]
+    def horizon(t: float) -> float:
+        horizontal = az_el("MOON", t, observer)
+        elevation = horizontal.elevation_deg + refraction
+        if options.limb == "upper_limb":
+            elevation += (_angular_radius_deg(radius_km, horizontal.range_km)
+                          if options.diameter == "apparent" else _FIXED_ANGULAR_RADIUS_DEG)
+        return elevation
 
-    transit_et = None
-    transit_elevation = None
-    best_distance = None
-    for index in candidates:
-        low = float(transit_grid[max(0, index - 1)])
-        high = float(transit_grid[min(transit_grid.size - 1, index + 1)])
-        et_peak, neg_elevation = _refine_transit(observer, low, high)
-        distance = abs(et_peak - et_ref)
-        if best_distance is None or distance < best_distance:
-            best_distance = distance
-            transit_et = et_peak
-            transit_elevation = -neg_elevation
-
-    assert transit_et is not None  # candidates is never empty
-
-    # ---- 2. rise / set crossings around that transit ----------------------
+    # Include the exact transit to bracket short grazes around it. The longer
+    # window also provides future events when this passage is circumpolar.
     span = search_hours * SECONDS_PER_HOUR
-    grid = np.arange(
-        transit_et - span, max(et_ref, transit_et) + span + event_step_s, event_step_s
-    )
-    elev = _elevation_grid(grid, observer)
-    above = elev - threshold
-
-    transit_index = int(np.argmin(np.abs(grid - transit_et)))
-
-    rise_et: Optional[float] = None
-    for index in range(transit_index - 1, 0, -1):
-        if above[index] < 0.0 <= above[index + 1]:
-            rise_et = _crossing(
-                observer, threshold, float(grid[index]), float(grid[index + 1])
-            )
-            break
-
-    set_et: Optional[float] = None
-    for index in range(transit_index, grid.size - 1):
-        if above[index] >= 0.0 > above[index + 1]:
-            set_et = _crossing(
-                observer, threshold, float(grid[index]), float(grid[index + 1])
-            )
-            break
-
-    # The following rise must be in the future and distinct from this cycle's rise.
-    next_rise_et: Optional[float] = None
+    start, end = transit_et - span, max(et_ref, transit_et) + span
+    grid = np.arange(start, end, event_step_s)
+    grid = np.unique(np.append(grid, [transit_et, max(et_ref, start), end]))
+    samples = np.array([horizon(float(t)) for t in grid])
+    rises = _crossings(horizon, grid, samples, rising=True)
+    sets = _crossings(horizon, grid, samples, rising=False)
+    rise_et = next((t for t in reversed(rises)
+                    if 0.0 <= transit_et - t <= _PASSAGE_HALF_WIDTH_S), None)
+    set_et = next((t for t in sets
+                   if 0.0 <= t - transit_et <= _PASSAGE_HALF_WIDTH_S), None)
     after = max(et_ref, rise_et) if rise_et is not None else et_ref
-    for index in range(0, grid.size - 1):
-        if grid[index + 1] <= after or not (above[index] < 0.0 <= above[index + 1]):
-            continue
-        crossing = _crossing(
-            observer, threshold, float(grid[index]), float(grid[index + 1])
-        )
-        if crossing > after + 0.001:
-            next_rise_et = crossing
-            break
-
-    next_set_et: Optional[float] = None
-    for index in range(0, grid.size - 1):
-        if grid[index] < et_ref:
-            continue
-        if above[index] >= 0.0 > above[index + 1]:
-            next_set_et = _crossing(
-                observer, threshold, float(grid[index]), float(grid[index + 1])
-            )
-            break
+    next_rise_et = next((t for t in rises if t > after + 0.001), None)
+    next_set_et = next((t for t in sets if t >= et_ref), None)
 
     return RiseSetEvents(
         rise_utc=None if rise_et is None else to_utc(rise_et),
@@ -257,13 +249,8 @@ def transit_details(observer: Observer, transit_et: float) -> TransitDetails:
     """Elevation, azimuth and apparent size of the Moon at a transit instant."""
     observer = Observer.from_value(observer)
     horizontal = az_el("MOON", transit_et, observer)
-    constants = kernel_session().constants
-    distance = float(
-        np.linalg.norm(geometric_position("MOON", transit_et, center="EARTH"))
-    )
-    diameter_deg = math.degrees(
-        2.0 * math.atan2(constants.moon_radius_km, distance)
-    )
+    radius_km = kernel_session().constants.moon_radius_km
+    diameter_deg = 2.0 * _angular_radius_deg(radius_km, horizontal.range_km)
     return TransitDetails(
         when_utc=to_utc(transit_et),
         et=float(transit_et),

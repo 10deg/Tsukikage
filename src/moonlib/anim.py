@@ -35,7 +35,10 @@ from .caption import stamp_frame, stamp_text
 from .encode import resize_frame, smooth_frame, write_mp4
 from .errors import MoonlibError
 from .models import MoonRenderSettings, Viewpoint
-from .moonview import eclipse_photo_exposure, region_terrain, render_moon, render_region, view_geometry
+from .moonview import (
+    _paint_eclipse_diagram, eclipse_highlight_rolloff, eclipse_photo_exposure, region_terrain, render_moon,
+    render_region, view_geometry,
+)
 from .observer import Observer
 from .terrain import open_terrain
 from .timeutil import as_time_range, to_utc_iso
@@ -603,7 +606,12 @@ def _linear_frame(item: Any, stops: float = 3.0) -> Any:
     total = np.asarray(sunlit, dtype=np.float64) + np.asarray(earthshine, dtype=np.float64)
     strength = float(stats.get("eclipse_hdr_strength", 0.0))
     exposed = eclipse_photo_exposure(total * scale, strength)
-    return exposed * (2.0 ** float(stops))
+    _paint_eclipse_diagram(exposed, getattr(render, "eclipse_overlay", None))
+    ceiling = 2.0 ** float(stops)
+    highlights = float(stats.get("eclipse_highlight_strength", 0.0))
+    if highlights > 0.0:
+        return eclipse_highlight_rolloff(exposed, highlights, ceiling)
+    return exposed * ceiling
 
 
 def finish_frame(
@@ -638,9 +646,17 @@ def finish_frame(
     if timestamp:
         frame = stamp_frame(
             frame,
-            stamp_text(_frame_instant(item), timestamp.get("utc_offset_hours", 0.0)),
+            stamp_text(_frame_instant(item), timestamp.get("utc_offset_hours", 0.0),
+                       format=timestamp.get("format", "minute"),
+                       show_zone=timestamp.get("show_zone", True)),
             corner=str(timestamp.get("corner") or "left-top"),
             margin_px=int(timestamp.get("margin_px", 16)),
+            scale=(int(timestamp.get("font_px", 0)) // 7) or None,
+            bold=bool(timestamp.get("bold")),
+            text_rgb=timestamp.get("text_rgb"),
+            stroke_rgb=timestamp.get("stroke_rgb", (0, 0, 0)),
+            stroke_px=int(timestamp.get("stroke_px", 0)),
+            linear_light=hdr,
         )
     return frame
 

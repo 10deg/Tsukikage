@@ -36,6 +36,7 @@ from .errors import MoonlibError
 from .kernels import describe as describe_kernels
 from .models import jsonable
 from .observer import Observer
+from .riseset import RiseSetOptions
 from .timeutil import TimeRange, as_time_range, to_utc_iso, utc_now
 
 __all__ = [
@@ -150,6 +151,7 @@ def lunar_report(
     when: Any = None,
     *,
     rise_set_mode: str = "observational",
+    rise_set_options: RiseSetOptions | None = None,
     with_transit_details: bool = True,
 ) -> Dict[str, Any]:
     """Full report: state plus moonrise, transit and moonset."""
@@ -160,6 +162,7 @@ def lunar_report(
         site,
         when,
         rise_set_mode=rise_set_mode,
+        rise_set_options=rise_set_options,
         with_transit_details=with_transit_details,
     )
     return envelope(

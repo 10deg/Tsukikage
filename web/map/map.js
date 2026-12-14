@@ -206,9 +206,8 @@ const state = {
   contrast: 1,
   surfaceTexture: true,
   lowSunStatic: false,
-  lowSunPrevLighting: true,
-  lowSunPrevEarthshine: true,
-  lowSunPrevTexture: true,
+  lowSunPrevious: null,
+  overlayPreviousLight: null,
   lowSunDirection: 'W',
   earthshine: true,
   shadowBias: 0,
@@ -225,6 +224,8 @@ const state = {
   overlayContours: true,
   overlayColors: true,
   overlayOffset: 0,
+  overlayColorbar: { x: null, y: null, w: 280, h: 53 },
+  scaleBar: { x: null, y: null, w: 130, h: 28, visible: true },
   overlayMin: -8,
   overlayMax: 10,
   overlayRangeKey: '',
@@ -253,7 +254,7 @@ const state = {
   densityGateKey: '',
   projection: 'equirect',
   lighting: null,
-  lightingOn: true,
+  lightingOn: false,
   lightingKey: '',
   marks: { terminator: true, poles: true, subsolar: true, libration: true,
            equator: true, graticule: true },
@@ -273,6 +274,7 @@ const state = {
   manualMarks: [],
   manualSeq: 0,
   manualDrag: null,
+  selectedMark: null,
   manualLayout: [],
   photo: null,
   photoActive: new Set(),
@@ -1931,6 +1933,7 @@ function setRightTab(panel) {
   const library = $('right-photos');
   const data = $('right-settings');
   if (selection) selection.hidden = photos || settings;
+  $('right-actions').hidden = photos || settings;
   if (library) library.hidden = !photos;
   if (data) data.hidden = !settings;
   if (photos) rebuildPhotoList();
@@ -2798,17 +2801,20 @@ function render() {
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
   ctx.clearRect(0, 0, state.width, state.height);
   drawBackground();
+  wantedTiles.clear();
   if (state.active.has('base')) {
     if (state.projection === 'equirect') drawTiles();
     else drawProjectedBase();
   }
+  syncTileRequests();
   drawPhotoOverlay();
   if (state.marks.graticule) drawGraticule();
   drawLightingOverlay();
   drawFeatures();
   drawManualMarks();
-  drawMapMeasure();
+  if (!state.fullscreen) drawMapMeasure();
   drawScaleBar();
+  drawMapColorbar();
   if (overlayVisible()) scheduleOverlayRange();
   const zoomLabel = $('zoom-label');
   if (zoomLabel) {
@@ -2818,12 +2824,18 @@ function render() {
     const magnification = isGlobeLike()
       ? state.globe.zoom
       : state.scale * 2 ** (state.zoom + 1);
-    zoomLabel.textContent = `z${state.zoom} · ${magnification.toFixed(1)}x`;
+    const text = `z${state.zoom} · ${magnification.toFixed(1)}×`;
+    zoomLabel.textContent = text;
+    zoomLabel.dataset.factor = magnification.toFixed(1) + '×';
+    // Both readouts describe the view, even if it zoomed without a pointer move.
+    $('fact-zoom').textContent = text;
+    $('fact-zoom').title = isGlobeLike() ? '球面放大倍数'
+      : `瓦片像素比例 ${state.scale.toFixed(2)}×`;
   }
 }
 
 function drawBackground() {
-  ctx.fillStyle = '#05070b';
+  ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, state.width, state.height);
 }
 
@@ -2855,8 +2867,8 @@ function tileQuery() {
 }
 
 function clearBaseCaches() {
-  state.tiles.clear();
-  state.overlayTiles.clear();
+  clearTileCache(state.tiles);
+  clearTileCache(state.overlayTiles);
   clearProjectionSource();
 }
 
@@ -2873,35 +2885,134 @@ function tileCacheKey(z, x, y) {
     + '|' + (state.lowSunStatic ? 'static:' + state.lowSunDirection : 'live');
 }
 
-function tileEntry(z, x, y) {
-  const key = tileCacheKey(z, x, y);
-  let entry = state.tiles.get(key);
-  if (entry) return entry;
-  entry = { image: new Image(), ready: false, failed: false };
-  state.tiles.set(key, entry);
-  while (state.tiles.size > 360) {
-    const oldest = state.tiles.keys().next().value;
-    state.tiles.delete(oldest);
+const wantedTiles = new Set();
+const activeTiles = new Set();
+const MAX_TILE_REQUESTS = 8;
+
+function cacheTile(cache, key, url) {
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = {cache, key, url, controller: null, image: null, ready: false, failed: false, failures: 0};
+    cache.set(key, entry);
   }
-  state.loading += 1;
-  updateLoading();
-  entry.image.onload = () => {
-    entry.ready = true;
-    state.loading = Math.max(0, state.loading - 1);
-    updateLoading();
-    render();
-  };
-  entry.image.onerror = () => {
-    entry.failed = true;
-    state.loading = Math.max(0, state.loading - 1);
-    updateLoading();
-  };
-  entry.image.src = `/api/map/tile/${z}/${x}/${y}.png${tileQuery()}`;
+  wantedTiles.add(entry);
   return entry;
+}
+
+function tileEntry(z, x, y, query = tileQuery()) {
+  return cacheTile(state.tiles, tileCacheKey(z, x, y), `/api/map/tile/${z}/${x}/${y}.png${query}`);
+}
+
+function discardTile(entry) {
+  activeTiles.delete(entry);
+  entry.controller?.abort();
+  entry.cache.delete(entry.key);
+}
+
+function clearTileCache(cache) {
+  for (const entry of cache.values()) discardTile(entry);
+}
+
+function syncTileRequests() {
+  for (const [cache, limit] of [[state.tiles, 360], [state.overlayTiles, 240]]) {
+    for (const entry of cache.values()) {
+      if (wantedTiles.has(entry)) continue;
+      if ((!entry.ready && !entry.failed) || cache.size > limit) discardTile(entry);
+    }
+  }
+  pumpTileRequests();
+}
+
+function pumpTileRequests() {
+  let pending = 0;
+  for (const entry of wantedTiles) {
+    if (entry.ready || entry.failed || entry.cache.get(entry.key) !== entry) continue;
+    pending++;
+    if (!entry.controller && activeTiles.size < MAX_TILE_REQUESTS) loadTile(entry);
+  }
+  state.loading = pending;
+  updateLoading();
+}
+
+async function loadTile(entry) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  entry.controller = controller;
+  activeTiles.add(entry);
+  let src;
+  try {
+    const response = await fetch(entry.url, {signal});
+    if (!response.ok) throw new Error(response.statusText);
+    const blob = await response.blob();
+    if (signal.aborted) return;
+    src = URL.createObjectURL(blob);
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        image.onload = image.onerror = null;
+        image.removeAttribute?.('src');
+        resolve();
+      }, {once: true});
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = src;
+    });
+    if (signal.aborted) return;
+    entry.image = image;
+    entry.ready = true;
+  } catch {
+    if (!signal.aborted) entry.failed = ++entry.failures >= 2;
+  } finally {
+    if (src) URL.revokeObjectURL(src);
+    entry.controller = null;
+    activeTiles.delete(entry);
+    if (!signal.aborted) renderSoon();
+  }
 }
 
 const overlayPaletteCache = new Map();
 let overlayColorSeq = 0;
+let mapColorbarTickKey = '';
+
+function overlayRampFraction(fraction) {
+  return $('overlay-scale').value === 'log'
+    ? Math.log1p(99 * fraction) / Math.log(100) : fraction;
+}
+
+function drawMapColorbar() {
+  const bar = $('map-colorbar');
+  const shown = overlayVisible() && state.overlayColors && $('overlay-map-colorbar').checked;
+  bar.hidden = !shown;
+  if (!shown) return;
+  const box = state.overlayColorbar;
+  layoutMapScale(bar, box, 105, 34, state.height - box.h - 54);
+  const {min, max} = overlayValues();
+  const step = Number($('overlay-colorbar-step').value) || 1;
+  const key = [min, max, step, box.w, $('overlay-scale').value].join('/');
+  if (key === mapColorbarTickKey) return;
+  mapColorbarTickKey = key;
+  const ticks = $('map-colorbar-ticks');
+  ticks.innerHTML = '';
+  const positions = [min];
+  for (let i = Math.ceil(min / step); i * step < max - 1e-8; i++) {
+    if (i * step > min + 1e-8) positions.push(i * step);
+  }
+  positions.push(max);
+  let last = 0;
+  for (const [index, value] of positions.entries()) {
+    const at = overlayRampFraction((value - min) / (max - min));
+    const endpoint = index === 0 || index === positions.length - 1;
+    // The requested intervals keep their tick marks even when space is tight.
+    const label = endpoint || ((at - last) * box.w >= 35 && (1 - at) * box.w >= 40);
+    const tick = document.createElement('span');
+    tick.style.left = `${at * 100}%`;
+    if (label) {
+      tick.textContent = `${Number(value.toFixed(1))}${index === positions.length - 1 ? ' km' : ''}`;
+      last = at;
+    }
+    ticks.appendChild(tick);
+  }
+}
 
 async function overlayPaletteColors(name) {
   const key = String(name || 'rainbow');
@@ -2962,13 +3073,16 @@ async function refreshOverlayColorbar() {
   try {
     const colors = await overlayPaletteColors(palette);
     if (seq !== overlayColorSeq || !colors.length) return;
-    const shift = Math.round(offset * (colors.length - 1));
-    let shifted = colors.map((_, index) => colors[
-      Math.max(0, Math.min(colors.length - 1, index + shift))]);
-    if (state.overlayReverse) shifted = shifted.slice().reverse();
+    const shifted = colors.map((_, index) => {
+      const fraction = index / (colors.length - 1);
+      const oriented = state.overlayReverse ? 1 - fraction : fraction;
+      return colors[Math.round(clamp(oriented + offset, 0, 1) * (colors.length - 1))];
+    });
     const gradient = `linear-gradient(90deg, ${shifted.join(', ')})`;
     const track = $('overlay-color-gradient');
     if (track) track.style.background = gradient;
+    $('map-colorbar-ramp').style.background = gradient;
+    drawMapColorbar();
     const minimum = $('overlay-min-label');
     const maximum = $('overlay-max-label');
     if (minimum) minimum.textContent = `${min.toFixed(1)} km`;
@@ -2976,6 +3090,7 @@ async function refreshOverlayColorbar() {
   } catch (error) {
     const track = $('overlay-color-gradient');
     if (track) track.style.background = '#273140';
+    $('map-colorbar-ramp').style.background = '#273140';
   }
 }
 
@@ -3101,7 +3216,54 @@ function overlayVisible() {
     && (state.overlayColors || state.overlayContours);
 }
 
+function updateLightingKey() {
+  const sun = state.lighting?.subsolar;
+  state.lightingKey = state.lightingOn && sun
+    ? `${sun.lon.toFixed(3)},${sun.lat.toFixed(3)}` : '';
+}
+
+// Both ways into relief mode must save the switches exactly once. Rebuild the
+// tile key from the latest Sun position if the clock moved during the overlay.
+function setLowSun(on) {
+  if (state.lowSunStatic === on) return;
+  const switches = [['light-on', 'lightingOn'], ['earthshine-on', 'earthshine'],
+    ['surface-texture', 'surfaceTexture']];
+  if (on) state.lowSunPrevious = switches.map(([id]) => $(id).checked);
+  switches.forEach(([id, key], i) => {
+    const input = $(id);
+    input.checked = state[key] = on ? false : state.lowSunPrevious[i];
+    input.disabled = on;
+    const chip = input.closest('.switch-chip');
+    if (chip) chip.dataset.on = String(input.checked);
+  });
+  if (!on) state.lowSunPrevious = null;
+  state.lowSunStatic = $('low-sun-static').checked = on;
+  const chip = $('low-sun-static').closest('.switch-chip');
+  if (chip) chip.dataset.on = String(on);
+  $('low-sun-direction').disabled = !on;
+  updateLightingKey();
+  clearBaseCaches();
+}
+
+function syncOverlayLighting() {
+  const active = overlayVisible();
+  if (active && !state.overlayPreviousLight) {
+    state.overlayPreviousLight = {on: state.lowSunStatic, direction: state.lowSunDirection};
+    setLowSun(true);
+  } else if (!active && state.overlayPreviousLight) {
+    const {on, direction} = state.overlayPreviousLight;
+    state.overlayPreviousLight = null;
+    if (state.lowSunDirection !== direction) {
+      state.lowSunDirection = $('low-sun-direction').value = direction;
+      if (on) clearBaseCaches();
+    }
+    setLowSun(on);
+  }
+  $('low-sun-static').disabled = active;
+}
+
 function updateOverlayAvailability() {
+  syncOverlayLighting();
   const available = state.projection !== 'earth';
   for (const [id, pressed] of [
     ['overlay-toggle', state.overlayOn],
@@ -3118,7 +3280,7 @@ function updateOverlayAvailability() {
 }
 
 function overlayTilesChanged() {
-  state.overlayTiles.clear();
+  clearTileCache(state.overlayTiles);
   state.overlayTexture = {};
   if (overlayTimer) clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
@@ -3163,32 +3325,9 @@ function overlayQuery() {
   return params.toString();
 }
 
-function overlayTileEntry(z, x, y) {
-  const query = overlayQuery();
+function overlayTileEntry(z, x, y, query = overlayQuery()) {
   const key = tileKey(z, x, y) + '|' + query;
-  let entry = state.overlayTiles.get(key);
-  if (entry) return entry;
-  entry = { image: new Image(), ready: false, failed: false };
-  state.overlayTiles.set(key, entry);
-  while (state.overlayTiles.size > 240) {
-    const oldest = state.overlayTiles.keys().next().value;
-    state.overlayTiles.delete(oldest);
-  }
-  state.loading += 1;
-  updateLoading();
-  entry.image.onload = () => {
-    entry.ready = true;
-    state.loading = Math.max(0, state.loading - 1);
-    updateLoading();
-    render();
-  };
-  entry.image.onerror = () => {
-    entry.failed = true;
-    state.loading = Math.max(0, state.loading - 1);
-    updateLoading();
-  };
-  entry.image.src = `/api/map/overlay/${z}/${x}/${y}.png?${query}`;
-  return entry;
+  return cacheTile(state.overlayTiles, key, `/api/map/overlay/${z}/${x}/${y}.png?${query}`);
 }
 
 /** Draw the transparent elevation/contour layer over the shaded tiles. */
@@ -3205,10 +3344,11 @@ function drawOverlayTiles() {
   const right = cam.x + state.width / (2 * state.scale);
   const bottom = cam.y + state.height / (2 * state.scale);
   const x0 = Math.floor(left / TILE);
-  const x1 = Math.ceil(right / TILE);
+  const x1 = Math.ceil(right / TILE) - 1;
   const y0 = Math.max(0, Math.floor(top / TILE));
-  const y1 = Math.min(world.rows - 1, Math.ceil(bottom / TILE));
+  const y1 = Math.min(world.rows - 1, Math.ceil(bottom / TILE) - 1);
   const size = TILE * state.scale;
+  const query = overlayQuery();
   ctx.save();
   ctx.imageSmoothingEnabled = false;
   for (let y = y0; y <= y1; y += 1) {
@@ -3217,7 +3357,7 @@ function drawOverlayTiles() {
     const height = Math.round(screenY + size) - yStart;
     for (let sx = x0; sx <= x1; sx += 1) {
       const x = ((sx % world.cols) + world.cols) % world.cols;
-      const entry = overlayTileEntry(state.zoom, x, y);
+      const entry = overlayTileEntry(state.zoom, x, y, query);
       if (!entry.ready) continue;
       const screenX = (sx * TILE - cam.x) * state.scale + state.width / 2;
       // Adjacent translucent tiles share a pixel boundary. An extra pixel
@@ -3238,9 +3378,10 @@ function drawTiles() {
   const right = cam.x + state.width / (2 * state.scale);
   const bottom = cam.y + state.height / (2 * state.scale);
   const x0 = Math.floor(left / TILE);
-  const x1 = Math.ceil(right / TILE);
+  const x1 = Math.ceil(right / TILE) - 1;
   const y0 = Math.max(0, Math.floor(top / TILE));
-  const y1 = Math.min(world.rows - 1, Math.ceil(bottom / TILE));
+  const y1 = Math.min(world.rows - 1, Math.ceil(bottom / TILE) - 1);
+  const query = tileQuery();
   ctx.save();
   const brightness = Math.max(0.2, Math.min(3, Number(state.brightness) || 1));
   const dim = Math.max(0, 1 - brightness);
@@ -3265,7 +3406,7 @@ function drawTiles() {
     const screenY = (y * TILE - cam.y) * state.scale + state.height / 2;
     for (let sx = x0; sx <= x1; sx += 1) {
       const x = ((sx % world.cols) + world.cols) % world.cols;
-      const entry = tileEntry(state.zoom, x, y);
+      const entry = tileEntry(state.zoom, x, y, query);
       const screenX = (sx * TILE - cam.x) * state.scale + state.width / 2;
       const size = TILE * state.scale;
       if (entry.ready) {
@@ -3286,9 +3427,9 @@ function drawTiles() {
             const parentCols = 2 ** state.zoom;
             tileEntry(state.zoom - 1,
               ((Math.floor(x / 2) % parentCols) + parentCols) % parentCols,
-              Math.floor(y / 2));
+              Math.floor(y / 2), query);
           }
-          ctx.fillStyle = '#0a0f17';
+          ctx.fillStyle = '#000000';
           ctx.fillRect(screenX, screenY, size, size);
           toneTile(screenX, screenY, size);
         }
@@ -3504,6 +3645,7 @@ async function loadLighting() {
   if (when) params.set('when', when);
   params.set('lat', $('light-lat').value || '0');
   params.set('lon', $('light-lon').value || '0');
+  params.set('height_m', $('light-height').value || '0');
   const response = await fetch('/api/map/lighting?' + params.toString());
   if (!response.ok) throw new Error(await response.text());
   state.lighting = await response.json();
@@ -3515,9 +3657,8 @@ async function loadLighting() {
     state.globe.lat = Number(state.lighting.sub_earth.lat) || 0;
   }
   const subsolar = state.lighting.subsolar;
-  state.lightingKey = state.lightingOn
-    ? `${subsolar.lon.toFixed(3)},${subsolar.lat.toFixed(3)}` : '';
-  state.tiles.clear();
+  updateLightingKey();
+  clearTileCache(state.tiles);
   const phase = state.lighting.phase || {};
   const phaseName = state.language === 'en'
     ? (phase.name_en || phase.name_zh || '')
@@ -3648,57 +3789,34 @@ function projectionTextureGrid() {
 function ensureProjectionTexture(slot, grid, layer, query) {
   const texture = state[slot];
   const key = grid.key + query;
-  if (texture.readyKey === key) {
-    texture.pending = null;
-    return;
+  if (texture.readyKey === key) return;
+  const tiles = [];
+  let waiting = false;
+  for (let y = grid.y0; y <= grid.y1; y++) {
+    for (let x = grid.x0; x <= grid.x1; x++) {
+      const tileX = ((x % grid.cols) + grid.cols) % grid.cols;
+      const entry = layer === 'tile' ? tileEntry(grid.z, tileX, y, query)
+        : overlayTileEntry(grid.z, tileX, y, query.slice(1));
+      waiting ||= !entry.ready && !entry.failed;
+      if (entry.ready) tiles.push({image: entry.image, x: x - grid.x0, y: y - grid.y0});
+    }
   }
-  if (texture.pending?.key === key) return;
-  const request = { key };
-  texture.pending = request;
-  const current = () => state[slot] === texture && texture.pending === request;
+  if (waiting) return;
   const canvas = document.createElement('canvas');
   canvas.width = (grid.x1 - grid.x0 + 1) * TILE;
   canvas.height = (grid.y1 - grid.y0 + 1) * TILE;
   const source = canvas.getContext('2d');
   if (layer === 'tile') {
-    source.fillStyle = '#05070b';
+    source.fillStyle = '#000000';
     source.fillRect(0, 0, canvas.width, canvas.height);
   }
-  let remaining = (grid.x1 - grid.x0 + 1) * (grid.y1 - grid.y0 + 1);
-  const finish = () => {
-    remaining -= 1;
-    if (remaining || !current()) return;
-    texture.pending = null;
-    texture.readyKey = key;
-    texture.gridKey = grid.key;
-    texture.bounds = grid.bounds;
-    texture.pixels = source.getImageData(0, 0, canvas.width, canvas.height);
-    render();
-  };
-  for (let y = grid.y0; y <= grid.y1; y += 1) {
-    for (let x = grid.x0; x <= grid.x1; x += 1) {
-      const tileX = ((x % grid.cols) + grid.cols) % grid.cols;
-      const url = `/api/map/${layer}/${grid.z}/${tileX}/${y}.png${query}`;
-      const image = new Image();
-      let retried = false;
-      image.onload = () => {
-        if (!current()) return;
-        // detail=2 overlay PNGs still occupy exactly one geographic tile.
-        source.drawImage(image, (x - grid.x0) * TILE, (y - grid.y0) * TILE, TILE, TILE);
-        finish();
-      };
-      image.onerror = () => {
-        if (!current()) return;
-        if (retried) { finish(); return; }
-        retried = true;
-        setTimeout(() => { if (current()) image.src = url + '&retry=1'; }, 350);
-      };
-      image.src = url;
-    }
-  }
+  for (const {image, x, y} of tiles) source.drawImage(image, x * TILE, y * TILE, TILE, TILE);
+  texture.readyKey = key;
+  texture.gridKey = grid.key;
+  texture.bounds = grid.bounds;
+  texture.pixels = source.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-/** The transparent overlay is composited over the brightness-adjusted base. */
 function projectedPixel(out, dst, base, src, gain, overlay) {
   const alpha = overlay ? overlay[src + 3] / 255 : 0;
   if (alpha) {
@@ -3854,7 +3972,7 @@ function drawProjectedBase() {
   const overlayData = overlay ? overlay.pixels.data : null;
   const image = ctx.createImageData(width, height);
   const out = image.data;
-  const background = [5, 7, 11, 255];
+  const background = [0, 0, 0, 255];
   const gain = Math.max(0.2, Math.min(3, Number(state.brightness) || 1));
   const bounds = base.bounds;
   if (state.projection === 'mercator') {
@@ -4073,16 +4191,17 @@ function densityIsMax() {
  *  parents before satellites, large before small.  Tier 0 is an always-on
  *  overlay and never enters the gate.
  */
-function densityGateSet() {
+function densityGateSet(features = state.features) {
   const key = JSON.stringify(state.density || {});
   if (state.densityGate
-      && state.densityGateSource === state.features
-      && state.densityGateKey === key) {
+      && state.densityGateKey === key
+      && state.densityGateSource.length === features.length
+      && features.every((feature, index) => state.densityGateSource[index] === feature)) {
     return state.densityGate;
   }
   const keep = new Set();
   const byClass = new Map();
-  for (const feature of state.features || []) {
+  for (const feature of features) {
     let group = byClass.get(feature.class);
     if (!group) {
       group = [];
@@ -4102,23 +4221,22 @@ function densityGateSet() {
       || (Number(right.diameter_km) || 0) - (Number(left.diameter_km) || 0)
       || String(left.name_en || '').localeCompare(String(right.name_en || ''))
     ));
-    const count = Math.max(0, Math.min(ranked.length,
-      Math.round(density * ranked.length)));
+    const count = Math.max(1, Math.round(density * ranked.length));
     for (let index = 0; index < count; index += 1) keep.add(ranked[index]);
   }
   state.densityGate = keep;
-  state.densityGateSource = state.features;
+  state.densityGateSource = features;
   state.densityGateKey = key;
   return keep;
 }
 
-function densityPasses(feature) {
+function densityPasses(feature, keep = null, prominent = false) {
   if (Number(state.density[feature.class] ?? 1) <= 0) return false;
   if (state.emphasis.has(feature.class)) return true;
   if (labelTier(feature) === 0) return true;
   if (feature.priority) return true;
   if (MAJOR_REGION_CLASSES.has(feature.class)) return true;
-  return densityGateSet().has(feature);
+  return prominent || (keep || densityGateSet()).has(feature);
 }
 
 /** The lon/lat box the globe currently shows, for the catalogue request.
@@ -4279,26 +4397,22 @@ function featurePixels(feature) {
   const kmPerPixel = (KM_PER_DEGREE * Math.cos(feature.lat * Math.PI / 180))
     / ((world.w / 360) * state.scale);
   const diameter = Math.max(0, Number(feature.diameter_km) || 0);
-  let radius;
-  if (isGlobeLike()) {
-    radius = Math.max(2.2, Math.min(48,
-      (diameter / 3474.8) * globeRadius() * 2));
-  } else {
-    const apparent = kmPerPixel > 0 ? diameter / kmPerPixel : 0;
-    radius = Math.max(2.2, Math.min(48, apparent / 2));
-  }
+  const diameterPx = isGlobeLike() ? (diameter / 3474.8) * globeRadius() * 2
+    : (kmPerPixel > 0 ? diameter / kmPerPixel : 0);
+  const radius = Math.max(2.2, Math.min(48, isGlobeLike() ? diameterPx : diameterPx / 2));
   return {
     screen,
     radius,
     apparent: radius,
     kmPerPixel,
     diameter,
+    diameterPx,
     marker: Math.max(1.7, Math.min(4, radius * 0.5)),
   };
 }
 
 function insideScreen(point, margin) {
-  const pad = margin || 12;
+  const pad = margin ?? 12;
   return point.x >= -pad && point.x <= state.width + pad
     && point.y >= -pad && point.y <= state.height + pad;
 }
@@ -4322,26 +4436,46 @@ function outlineOnScreen(feature, margin) {
  */
 function visibleOutlineAnchor(feature, margin) {
   const outline = feature && feature.outline;
-  // The painted shape wins over the typesetting trace: a mountain's old
-  // centreline can be off-screen while its ring crosses the view.
-  const points = outline
-    && (outline.paths ? outline.paths.flat() : (outline.ring || outline.path));
-  if (!points || points.length < 2) return null;
-  const step = Math.max(1, Math.floor(points.length / 96));
+  const segments = outline && projectOutlineSegments(outline, true);
+  if (!segments) return null;
   const middleX = state.width / 2;
   const middleY = state.height / 2;
   let best = null;
   let bestDistance = Infinity;
-  for (let index = 0; index < points.length; index += step) {
-    const point = lonlatToScreen(points[index][0], points[index][1]);
-    if (point.visible === false || !insideScreen(point, margin)) continue;
-    const distance = (point.x - middleX) ** 2 + (point.y - middleY) ** 2;
-    if (distance < bestDistance) {
-      best = point;
-      bestDistance = distance;
+  for (const path of segments) {
+    for (let index = 1; index < path.length; index += 1) {
+      const point = nearestVisibleOutlinePoint(path[index - 1], path[index], margin);
+      if (!point) continue;
+      const distance = (point.x - middleX) ** 2 + (point.y - middleY) ** 2;
+      if (distance < bestDistance) {
+        best = point;
+        bestDistance = distance;
+      }
     }
   }
   return best;
+}
+
+// Clip to the viewport before taking the closest point. At high zoom, a
+// visible segment can cross the viewport with both catalogue vertices outside.
+function nearestVisibleOutlinePoint(a, b, pad = 12) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let lo = 0, hi = 1;
+  for (const [start, delta, limit] of [[a.x, dx, state.width], [a.y, dy, state.height]]) {
+    if (delta === 0) {
+      if (start < -pad || start > limit + pad) return null;
+      continue;
+    }
+    const near = (-pad - start) / delta;
+    const far = (limit + pad - start) / delta;
+    lo = Math.max(lo, Math.min(near, far));
+    hi = Math.min(hi, Math.max(near, far));
+    if (lo > hi) return null;
+  }
+  const lengthSq = dx * dx + dy * dy;
+  const t = lengthSq ? clamp(((state.width / 2 - a.x) * dx
+    + (state.height / 2 - a.y) * dy) / lengthSq, lo, hi) : 0;
+  return {x: a.x + t * dx, y: a.y + t * dy};
 }
 
 /** Font size for the map's names, or the reader's typed value. */
@@ -4494,7 +4628,10 @@ function resetLabelSettings() {
     $('label-satellite').textContent = 'A';
   }
   const density = $('label-density');
-  if (density) density.value = '0.5';
+  if (density) {
+    density.value = '0.5';
+    paintRange(density);
+  }
   if ($('density-value')) $('density-value').textContent = '50%';
   for (const layer of (state.layers && state.layers.layers) || []) {
     if (layer.type !== 'features') continue;
@@ -4530,23 +4667,29 @@ function drawFeatures() {
   if (!state.labels) return;
   const classes = new Set(activeFeatureClasses());
   if (!classes.size) return;
-  const items = [];
+  const visible = [];
   for (const feature of state.features) {
     if (!classes.has(feature.class)) continue;
     if (!state.satellites && satelliteLetter(feature)) continue;
     const tier = labelTier(feature);
     const emphasized = state.emphasis.has(feature.class);
-    if (!densityPasses(feature)) continue;
+    if (Number(state.density[feature.class] ?? 1) <= 0) continue;
     const pixels = featurePixels(feature);
-    const centreVisible = insideScreen(pixels.screen, 0);
+    const centreVisible = pixels.screen.visible !== false && insideScreen(pixels.screen, 0);
     const anchor = centreVisible ? null : visibleOutlineAnchor(feature, 30);
     if (!centreVisible && !anchor) continue;
-    items.push({
+    visible.push({
       feature, ...pixels, tier, anchor,
       partial: !centreVisible && !!anchor,
       emphasized,
     });
   }
+  const keep = densityGateSet(visible.map(item => item.feature));
+  // Broad formations can share the view, such as two rings of the same basin.
+  // Keep their names when each takes up a substantial part of the viewport.
+  const majorDiameter = Math.min(state.width, state.height) / 3;
+  const items = visible.filter(item => densityPasses(item.feature, keep,
+    Boolean(item.feature.outline) && item.diameterPx >= majorDiameter));
   // Emphasized classes are painted last so their markers sit above every
   // ordinary class; within each group the old tier/size order is unchanged.
   const markerItems = [...items].sort((left, right) =>
@@ -4719,8 +4862,7 @@ function projectPathSegments(points, closed) {
   const globe = isGlobeLike();
   const segments = [];
   let current = [];
-  let previous = null;
-  let reference = points[0][0];
+  let reference = globe ? points[0][0] : state.centerLon;
   const flush = () => {
     if (current.length >= 2) segments.push(current);
     current = [];
@@ -4733,12 +4875,11 @@ function projectPathSegments(points, closed) {
     const point = globe
       ? lonlatToScreen(unwrapped, lat)
       : lonlatToScreenRaw(unwrapped, lat);
-    if (point.visible === false) { flush(); previous = null; continue; }
-    if (globe && previous && Math.abs(point.x - previous.x) > state.width * 0.5) {
+    if (point.visible === false) {
       flush();
+      continue;
     }
     current.push(point);
-    previous = point;
   }
   flush();
   if (closed && segments.length === 1 && segments[0].length > 2) {
@@ -4964,7 +5105,7 @@ function layoutTextAlongPath(item, text, fontPx) {
     return { path, cumulative, length, place };
   };
 
-  /** The straightest, most upright window on this path for the caption.
+  /** The straightest, most upright visible window on this path for the caption.
    *
    * A looped rille has an endpoint direction that says nothing about the arc
    * the text lands on; scoring the whole path on both orientations keeps the
@@ -4978,8 +5119,11 @@ function layoutTextAlongPath(item, text, fontPx) {
     for (let start = 0; start <= length - total; start += step) {
       const angles = [];
       for (let sample = 0; sample <= 6; sample += 1) {
-        angles.push(place(start + total * sample / 6).angle);
+        const point = place(start + total * sample / 6);
+        if (!insideScreen(point, -fontPx)) break;
+        angles.push(point.angle);
       }
+      if (angles.length !== 7) continue;
       for (let index = 1; index < angles.length; index += 1) {
         while (angles[index] - angles[index - 1] > Math.PI) {
           angles[index] -= Math.PI * 2;
@@ -5051,14 +5195,6 @@ function layoutTextAlongPath(item, text, fontPx) {
   } else {
     start = clamp(start, 0, range);
   }
-  state.textTracks[key] = {
-    length,
-    range,
-    base: choice.start,
-    start,
-    loop,
-    tangent: place(start + total / 2).angle,
-  };
   const need = (left, right) => (left + right) / 2
     + Math.max(1.2, spacing * 0.9);
   const layout = (start) => {
@@ -5085,6 +5221,7 @@ function layoutTextAlongPath(item, text, fontPx) {
   const placed = layout(start);
   if (!placed) return null;
   const spots = placed.spots;
+  if (spots.some(spot => !insideScreen(spot, -fontPx / 2))) return null;
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
   for (const spot of spots) {
     left = Math.min(left, spot.x);
@@ -5093,6 +5230,14 @@ function layoutTextAlongPath(item, text, fontPx) {
     bottom = Math.max(bottom, spot.y + fontPx * 0.7);
   }
   if (!(right > left)) return null;
+  state.textTracks[key] = {
+    length,
+    range,
+    base: choice.start,
+    start,
+    loop,
+    tangent: place(start + total / 2).angle,
+  };
   return {
     kind: 'along',
     feature: item.feature,
@@ -5519,7 +5664,7 @@ const measure = {
   timer: null,
   //: The chart's own box, in stage pixels.  The old fixed 248x96 panel is the
   //: default; the top strip moves it and the bottom-right grip resizes it.
-  chart: { left: null, top: 46, width: 252, height: 112 },
+  chart: { left: null, top: null, width: 252, height: 112 },
   chartDrag: null,
 };
 
@@ -5822,12 +5967,11 @@ function measureAxisStep(span, target) {
 
 /** One tick label, with as many decimals as the interval needs. */
 function measureAxisText(value, step) {
-  const decimals = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+  const decimals = Math.min(3, (String(Number(step.toFixed(3))).split('.')[1] || '').length);
   const text = Number(value).toFixed(decimals);
   return /^-0(\.0+)?$/.test(text) ? text.slice(1) : text;
 }
 
-/** White profile on a translucent black panel, with both axes ticked. */
 /** Put the chart where the reader last dragged it, inside the stage. */
 function applyMeasureChartBox() {
   const box = $('map-measure-chart');
@@ -5838,7 +5982,8 @@ function applyMeasureChartBox() {
   chart.height = clamp(chart.height, 84, Math.max(84, state.height - 8));
   const left = chart.left ?? (state.width - chart.width) / 2;
   chart.left = clamp(left, 4, Math.max(4, state.width - chart.width - 4));
-  chart.top = clamp(chart.top, 4, Math.max(4, state.height - chart.height - 4));
+  const top = chart.top ?? ($('map-header').getBoundingClientRect().bottom - $('map-stage').getBoundingClientRect().top + 6);
+  chart.top = clamp(top, 4, Math.max(4, state.height - chart.height - 4));
   box.style.left = `${chart.left}px`;
   box.style.top = `${chart.top}px`;
   box.style.width = `${chart.width}px`;
@@ -5900,12 +6045,18 @@ function drawMapMeasureChart() {
   const profile = measure.profile;
   const usable = !!(measure.on && measure.shape && profile
     && Array.isArray(profile.heights_km) && profile.heights_km.length > 1);
+  $('profile-save').disabled = !usable;
   if (box) box.hidden = !usable;
   if (!canvas || !usable) return;
   applyMeasureChartBox();
   const dpr = Number(state.dpr) || window.devicePixelRatio || 1;
   const width = Math.max(120, Math.round(canvas.clientWidth || 248));
   const height = Math.max(56, Math.round(canvas.clientHeight || 96));
+  paintProfile(canvas, profile, width, height, dpr);
+}
+
+// A fresh, larger backing store keeps the exported axes crisp on non-Retina displays.
+function paintProfile(canvas, profile, width, height, dpr) {
   const wantW = Math.round(width * dpr), wantH = Math.round(height * dpr);
   if (canvas.width !== wantW || canvas.height !== wantH) {
     canvas.width = wantW;
@@ -5914,7 +6065,12 @@ function drawMapMeasureChart() {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
-
+  const bg = $('profile-bg').value;
+  const ink = bg === 'white' ? '18, 25, 35' : '255, 255, 255';
+  if (bg === 'black' || bg === 'white') {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+  }
   const heights = profile.heights_km.map(Number);
   const distances = (profile.distance_km || []).map(Number);
   const left = distances.length === heights.length ? distances[0] : 0;
@@ -5926,7 +6082,7 @@ function drawMapMeasureChart() {
   const pad = Math.max(0.02, 0.12 * (high - low));
   low -= pad;
   high += pad;
-  const x0 = 31, x1 = width - 6;
+  const x0 = 31, x1 = width - 16;
   const y0 = 15, y1 = height - 24;
   const mapX = (value) => {
     if (!(right > left)) return (x0 + x1) / 2;
@@ -5934,13 +6090,20 @@ function drawMapMeasureChart() {
   };
   const mapY = (value) => y1 - (value - low) / (high - low) * (y1 - y0);
 
-  const xStep = measureAxisStep(right - left, Math.max(2, Math.floor((x1 - x0) / 44)));
+  const capacity = Math.max(2, Math.floor((x1 - x0) / 42));
+  const step = profileInterval();
+  const span = right - left;
+  // Preserve the requested ticks. Thin only the labels when the plot is narrow,
+  // and bound subpixel tick generation even for a very long transect.
+  const xStep = step ? step * Math.max(1, Math.ceil(span / (step * (x1 - x0))))
+    : measureAxisStep(span, capacity);
+  const labelStep = xStep * Math.max(1, Math.ceil(span / (xStep * capacity)));
   const yStep = measureAxisStep(high - low, Math.max(2, Math.floor((y1 - y0) / 20)));
   ctx.font = '8px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
   ctx.lineWidth = 0.6;
-  ctx.strokeStyle = 'rgba(255, 255, 255, .16)';
-  for (let value = Math.ceil(left / xStep) * xStep;
-       value <= right + 1e-9; value += xStep) {
+  ctx.strokeStyle = `rgba(${ink}, .16)`;
+  for (let value = Math.ceil(left / labelStep) * labelStep;
+       value <= right + 1e-9; value += labelStep) {
     const x = mapX(value);
     ctx.beginPath();
     ctx.moveTo(x, y0);
@@ -5955,7 +6118,7 @@ function drawMapMeasureChart() {
     ctx.lineTo(x1, y);
     ctx.stroke();
   }
-  ctx.strokeStyle = 'rgba(255, 255, 255, .42)';
+  ctx.strokeStyle = `rgba(${ink}, .42)`;
   ctx.lineWidth = 0.8;
   ctx.beginPath();
   ctx.moveTo(x0, y0);
@@ -5970,7 +6133,7 @@ function drawMapMeasureChart() {
     if (index) ctx.lineTo(x, y);
     else ctx.moveTo(x, y);
   });
-  ctx.strokeStyle = '#ffffff';
+  ctx.strokeStyle = `rgb(${ink})`;
   ctx.lineWidth = 1.4;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -5978,7 +6141,7 @@ function drawMapMeasureChart() {
 
   // Short ticks on the two axes: the grid says where the values are, these
   // say that the axes are ruled.
-  ctx.strokeStyle = 'rgba(255, 255, 255, .42)';
+  ctx.strokeStyle = `rgba(${ink}, .42)`;
   ctx.lineWidth = 0.8;
   ctx.beginPath();
   for (let value = Math.ceil(left / xStep) * xStep;
@@ -5994,7 +6157,7 @@ function drawMapMeasureChart() {
     ctx.lineTo(x0, y);
   }
   ctx.stroke();
-  ctx.fillStyle = 'rgba(255, 255, 255, .68)';
+  ctx.fillStyle = `rgba(${ink}, .68)`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   for (let value = Math.ceil(low / yStep) * yStep;
@@ -6005,16 +6168,16 @@ function drawMapMeasureChart() {
   }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  for (let value = Math.ceil(left / xStep) * xStep;
-       value <= right + 1e-9; value += xStep) {
+  for (let value = Math.ceil(left / labelStep) * labelStep;
+       value <= right + 1e-9; value += labelStep) {
     const x = mapX(value);
     if (x < x0 - 1 || x > x1 + 1) continue;
-    ctx.fillText(measureAxisText(value, xStep), x, y1 + 2);
+    ctx.fillText(measureAxisText(value, labelStep), x, y1 + 2);
   }
 
   // The transform already carries dpr: the size is CSS pixels, not device ones.
   ctx.font = '9px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255, 255, 255, .82)';
+  ctx.fillStyle = `rgba(${ink}, .82)`;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
   ctx.fillText('高程 km', 6, 2);
@@ -6024,6 +6187,68 @@ function drawMapMeasureChart() {
   ctx.textBaseline = 'bottom';
   ctx.textAlign = 'center';
   ctx.fillText('距离 km', (x0 + x1) / 2, height - 1);
+}
+
+function profileInterval() {
+  const step = Number($('profile-step').value);
+  return Number.isFinite(step) && step >= 0.001 ? step : 0;
+}
+
+function profileWidth() {
+  const distances = measure.profile?.distance_km;
+  const step = profileInterval();
+  if (!step || !distances?.length) return 0;
+  const span = distances[distances.length - 1] - distances[0];
+  return Math.ceil(54 + 42 * span / step);
+}
+
+function wireProfileSettings() {
+  const toggle = $('measure-options'), panel = $('measure-settings');
+  const close = () => setMapDisclosure(toggle, false);
+  toggle.addEventListener('click', () => {
+    if (panel.hidden) {
+      setMapDisclosure($('map-label-options-toggle'), false);
+      // Reopen under the measurement buttons, retaining the chosen size.
+      if (panel.parentElement !== $('measure-home')) {
+        $('measure-home').appendChild(panel);
+        for (const key of ['left', 'top', 'z-index']) panel.style.removeProperty(key);
+      }
+    }
+    setMapDisclosure(toggle, panel.hidden);
+  });
+  $('measure-close').addEventListener('click', close);
+  document.addEventListener('pointerdown', event => {
+    if (!panel.hidden && !event.target.closest('#measure-settings, #measure-options')) close();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !panel.hidden) {
+      close();
+      toggle.focus({preventScroll: true});
+    }
+  });
+  $('profile-bg').addEventListener('change', drawMapMeasureChart);
+  $('profile-step').addEventListener('input', drawMapMeasureChart);
+  $('profile-step').addEventListener('change', event => {
+    if (!event.target.validity.valid) event.target.value = '';
+    // Expand only on commit, keeping the chart on-screen and draggable.
+    if (measure.profile && profileInterval()) {
+      const chart = measure.chart;
+      chart.width = Math.max(chart.width, Math.min(profileWidth(), state.width - 8));
+    }
+    drawMapMeasureChart();
+  });
+  $('profile-save').addEventListener('click', () => {
+    if (!measure.profile || $('profile-save').disabled) return;
+    const canvas = document.createElement('canvas');
+    const source = $('map-measure-chart-canvas');
+    const width = Math.max(source.clientWidth, Math.min(1350, profileWidth()));
+    const height = Math.max(source.clientHeight, Math.round(width / 4));
+    paintProfile(canvas, measure.profile, width, height, Math.min(3, 4096 / Math.max(width, height)));
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = `moon-profile-${Date.now()}.png`;
+    link.click();
+  });
 }
 
 /** Distance from a point to one screen-space segment. */
@@ -6259,11 +6484,12 @@ async function loadFeatureMeta(feature, cells) {
 }
 
 function selectFeature(feature) {
+  state.selectedMark = null;
   state.selected = feature;
   const panel = $('selection-info');
   if (!feature) {
     panel.className = 'selection-info empty';
-    panel.textContent = '—';
+    panel.textContent = '未选中地貌';
   } else {
     panel.className = 'selection-info';
     panel.innerHTML = '';
@@ -6311,16 +6537,16 @@ function selectFeature(feature) {
       ['Reference', meta['Reference']],
       ['Updated', meta['Updated']],
       ['Satellite Feature(s)', meta['Satellite Features']],
-    ].filter((label, value) => String(value || '').trim()
+    ].filter(([label, value]) => String(value || '').trim()
       || (remote && ['Reference', 'Updated', 'Satellite Feature(s)'].includes(label)));
     if (metaRows.length) {
       const heading = document.createElement('h2');
       heading.textContent = 'Status and Origin';
-      heading.title = '展开或收起 Status and Origin';
+      heading.title = '展开或收起命名与来源';
       const caret = document.createElement('button');
       caret.className = 'ghost caret';
       caret.setAttribute('aria-expanded', 'false');
-      caret.title = '展开或收起 Status and Origin';
+      caret.setAttribute('aria-label', '命名与来源');
       heading.appendChild(caret);
       const metaFacts = document.createElement('dl');
       metaFacts.className = 'facts';
@@ -6398,7 +6624,6 @@ function updatePositionReadout(lon, lat, screen) {
   if (coords) coords.textContent = formatCoord(lon, lat);
   $('fact-lon').textContent = `${lon.toFixed(3)}°`;
   $('fact-lat').textContent = `${lat.toFixed(3)}°`;
-  $('fact-zoom').textContent = `z${state.zoom} · ${state.scale.toFixed(2)}×`;
   if (screen) state.pointer = { lon, lat, screen };
   if (state.pointTimer) clearTimeout(state.pointTimer);
   state.pointTimer = setTimeout(() => samplePoint(lon, lat), 220);
@@ -6420,22 +6645,84 @@ async function samplePoint(lon, lat) {
   }
 }
 
+function layoutMapScale(node, box, minW, minH, defaultY) {
+  const usableW = Math.max(1, state.width - 8);
+  const usableH = Math.max(1, state.height - 8);
+  box.w = clamp(box.w, Math.min(minW, usableW), usableW);
+  box.h = clamp(box.h, Math.min(minH, usableH), usableH);
+  box.left = clamp(box.x ?? 12, 4, Math.max(4, state.width - box.w - 4));
+  box.top = clamp(box.y ?? defaultY, 4, Math.max(4, state.height - box.h - 4));
+  Object.assign(node.style, { left: `${box.left}px`, top: `${box.top}px`,
+    width: `${box.w}px`, height: `${box.h}px` });
+}
+
+function bindMapScaleWidget(id, gripId, box, draw, twoAxes) {
+  const widget = $(id), grip = $(gripId);
+  let drag = null;
+  widget.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || (event.target !== grip && event.target?.closest?.('button'))) return;
+    drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      left: box.left, top: box.top, w: box.w, h: box.h, resize: event.target === grip };
+    widget.setPointerCapture(event.pointerId);
+    event.stopPropagation();
+    event.preventDefault();
+  });
+  widget.addEventListener('pointermove', event => {
+    if (drag?.pointer !== event.pointerId) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (drag.resize) {
+      box.x = drag.left;
+      box.y = drag.top;
+      box.w = Math.min(state.width - drag.left - 4, drag.w + dx);
+      if (twoAxes) box.h = Math.min(state.height - drag.top - 4, drag.h + dy);
+    } else {
+      box.x = clamp(drag.left + dx, 4, Math.max(4, state.width - box.w - 4));
+      box.y = clamp(drag.top + dy, 4, Math.max(4, state.height - box.h - 4));
+    }
+    draw();
+    event.stopPropagation();
+  });
+  const end = event => {
+    if (drag?.pointer !== event.pointerId) return;
+    drag = null;
+    event.stopPropagation();
+  };
+  widget.addEventListener('pointerup', end);
+  widget.addEventListener('pointercancel', end);
+  widget.addEventListener('lostpointercapture', end);
+}
+
+function setScaleBarVisible(visible) {
+  state.scaleBar.visible = visible;
+  $('scale-bar').hidden = !visible;
+  $('scale-close').hidden = true;
+  $('map-scale-toggle').setAttribute('aria-pressed', String(visible));
+  if (visible) drawScaleBar();
+}
+
 function drawScaleBar() {
-  const world = worldSize();
-  const kmPerPixel = (KM_PER_DEGREE * Math.cos(state.centerLat * Math.PI / 180))
-    / ((world.w / 360) * state.scale);
+  const box = state.scaleBar;
+  if (!box.visible) return;
+  layoutMapScale($('scale-bar'), box, 72, 28, state.height - 42);
+  const x = box.left + box.w / 2, y = box.top + box.h / 2;
+  const sample = (cx, cy) => {
+    const a = screenToLonLat(cx - .5, cy), b = screenToLonLat(cx + .5, cy);
+    const distance = a && b ? measureDistanceKm(a, b) : 0;
+    return distance > 1e-10 ? distance : 0;
+  };
+  const kmPerPixel = sample(x, y) || sample(state.width / 2, state.height / 2);
   if (!(kmPerPixel > 0)) return;
-  const target = kmPerPixel * 130;
-  const power = 10 ** Math.floor(Math.log10(Math.max(1e-9, target)));
-  const normalised = target / power;
-  const nice = normalised >= 5 ? 5 : normalised >= 2 ? 2 : 1;
-  const km = nice * power;
-  const pixels = clamp(km / kmPerPixel, 24, state.width * 0.55);
-  const label = km >= 1 ? `${km.toFixed(km >= 10 ? 0 : 1)} km` : `${(km * 1000).toFixed(0)} m`;
-  const text = $('scale-label');
-  const rule = $('scale-rule');
-  if (text) text.textContent = label;
-  if (rule) rule.style.width = pixels.toFixed(0) + 'px';
+  const roughStep = Math.max(.001, 14 * kmPerPixel);
+  const power = 10 ** Math.floor(Math.log10(roughStep));
+  const step = (roughStep >= 5 * power ? 5 : roughStep >= 2 * power ? 2 : 1) * power;
+  const km = Math.max(step, Math.floor(Math.max(1, box.w - 22) * kmPerPixel / step) * step);
+  if (km >= 1) {
+    const digits = km >= 100 ? 0 : km >= 10 ? 1 : 2;
+    $('scale-label').textContent = `${km.toFixed(digits)} km`;
+  } else {
+    $('scale-label').textContent = `${Math.round(km * 1000)} m`;
+  }
+  $('scale-rule').style.width = `${Math.min(box.w - 20, km / kmPerPixel)}px`;
 }
 
 /* ── layers and data ────────────────────────────────────────────────────── */
@@ -6470,6 +6757,8 @@ function paintClassChip(chip, key) {
   const mode = classState(key);
   chip.dataset.on = String(mode !== 'off');
   chip.dataset.state = mode;
+  chip.setAttribute('aria-pressed', String(mode !== 'off'));
+  chip.setAttribute('aria-label', chip.title + (mode === 'emphasis' ? '，强调' : ''));
   const input = chip.querySelector('input');
   if (input) input.checked = mode !== 'off';
 }
@@ -6504,6 +6793,8 @@ function buildClassChips(payload) {
     }
     const chip = document.createElement('label');
     chip.className = 'cls-chip';
+    chip.tabIndex = 0;
+    chip.setAttribute('role', 'button');
     chip.title = `${layerLabel(layer)}${layer.count !== undefined
       ? ` · ${layer.count} 个` : ''}`;
     const input = document.createElement('input');
@@ -6539,7 +6830,7 @@ function buildClassChips(payload) {
       scheduleFeatures();
       render();
     });
-    chip.addEventListener('click', (event) => {
+    const advance = (event) => {
       if (event.target === input) return;
       event.preventDefault();
       cycleClassState(layer.id);
@@ -6547,6 +6838,10 @@ function buildClassChips(payload) {
       updateLayerHint();
       scheduleFeatures();
       render();
+    };
+    chip.addEventListener('click', advance);
+    chip.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') advance(event);
     });
     host.appendChild(chip);
   }
@@ -6554,8 +6849,9 @@ function buildClassChips(payload) {
 }
 
 function updateLayerHint() {
-  // Kept as the one place the class count would be shown; the layer list that
-  // used to carry it is gone, and the header already states the count.
+  const layers = (state.layers?.layers || []).filter(layer => layer.type === 'features');
+  const count = layers.filter(layer => state.active.has(layer.id)).length;
+  $('class-count').textContent = `已选 ${count} / ${layers.length}`;
 }
 
 function refreshLayerLanguage() {
@@ -6571,6 +6867,7 @@ function refreshLayerLanguage() {
     if (text) text.textContent = layerLabel(layer);
     chip.title = `${layerLabel(layer)}${layer.count !== undefined
       ? ` · ${layer.count} 个` : ''}`;
+    paintClassChip(chip, layer.id);
   }
   if (state.selected) selectFeature(state.selected);
   else render();
@@ -6625,6 +6922,15 @@ async function loadHealth() {
 
 /* ── search ─────────────────────────────────────────────────────────────── */
 
+let searchTimer = null;
+let searchRevision = 0;
+
+function dismissSearch() {
+  clearTimeout(searchTimer);
+  searchRevision++;
+  $('search-results').hidden = true;
+}
+
 function renderSearchResults(results) {
   const box = $('search-results');
   box.innerHTML = '';
@@ -6633,9 +6939,9 @@ function renderSearchResults(results) {
     return;
   }
   for (const row of results) {
-    const item = document.createElement('div');
+    const item = document.createElement('button');
+    item.type = 'button';
     item.className = 'search-result';
-    item.tabIndex = 0;
     const left = document.createElement('b');
     left.textContent = searchName(row);
     const right = document.createElement('small');
@@ -6646,13 +6952,21 @@ function renderSearchResults(results) {
     item.appendChild(left);
     item.appendChild(right);
     const choose = () => {
-      box.hidden = true;
+      dismissSearch();
       $('search-input').value = searchName(row);
+      $('search-input').focus({preventScroll: true});
+      setRightTab('selection');
       focusFeature(row);
     };
     item.addEventListener('click', choose);
     item.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') choose();
+      if (!['ArrowDown', 'ArrowUp', 'Escape'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') dismissSearch();
+      const next = event.key === 'ArrowDown' ? item.nextElementSibling :
+        event.key === 'ArrowUp' ? item.previousElementSibling : null;
+      (next || $('search-input')).focus();
     });
     box.appendChild(item);
   }
@@ -6661,6 +6975,8 @@ function renderSearchResults(results) {
 
 async function runSearch(event) {
   if (event) event.preventDefault();
+  dismissSearch();
+  const revision = searchRevision;
   // A chosen result is written as "中文（English）"; searching again should use
   // the Chinese half rather than the display form.
   const raw = $('search-input').value.trim();
@@ -6670,10 +6986,11 @@ async function runSearch(event) {
     const response = await fetch('/api/map/search?q=' + encodeURIComponent(text));
     if (!response.ok) throw new Error(await response.text());
     const payload = await response.json();
+    if (revision !== searchRevision) return;
     renderSearchResults(payload.results || []);
     if (!(payload.results || []).length) setStatus('没有匹配的地名');
   } catch (error) {
-    setStatus('搜索失败：' + String(error.message || error));
+    if (revision === searchRevision) setStatus('搜索失败：' + String(error.message || error));
   }
 }
 
@@ -6691,9 +7008,8 @@ const MANUAL_LIMIT = 10;
 function drawManualMarks() {
   state.manualLayout = [];
   if (!state.labels || !state.manualMarks.length) return;
-  const fontPx = labelFontPx();
+  const autoSize = labelFontPx();
   ctx.save();
-  ctx.font = `${fontPx}px "PingFang SC", system-ui, sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   for (const mark of state.manualMarks) {
@@ -6701,6 +7017,8 @@ function drawManualMarks() {
     const point = lonlatToScreen(mark.lon, mark.lat);
     if (point.visible === false) continue;
     if (!insideScreen(point, 40)) continue;
+    const fontPx = mark.size || autoSize;
+    ctx.font = `${mark.bold ? 'bold ' : ''}${fontPx}px ${mark.face || 'system-ui'}, sans-serif`;
     const radius = Math.max(2.2, fontPx * 0.15);
     const width = Math.max(fontPx * 1.4, ctx.measureText(mark.text).width) + 7;
     const height = fontPx * 1.35;
@@ -6713,8 +7031,17 @@ function drawManualMarks() {
     labelY = Math.max(2, Math.min(state.height - height - 2, labelY));
     ctx.beginPath();
     ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
-    ctx.fillStyle = MANUAL_COLOUR;
+    ctx.fillStyle = mark.color || MANUAL_COLOUR;
     ctx.fill();
+    if (mark === state.selectedMark && !state.fullscreen) {
+      ctx.strokeStyle = '#ffda85';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+    }
     const markerStroke = Number(state.markerStrokeWidth) || 0;
     if (markerStroke >= 0.6) {
       ctx.lineWidth = markerStroke;
@@ -6724,7 +7051,7 @@ function drawManualMarks() {
     ctx.lineWidth = Math.max(1.4, fontPx * 0.22);
     ctx.strokeStyle = 'rgba(12, 14, 20, .9)';
     ctx.strokeText(mark.text, labelX + 3, labelY + height / 2);
-    ctx.fillStyle = MANUAL_COLOUR;
+    ctx.fillStyle = mark.color || MANUAL_COLOUR;
     ctx.fillText(mark.text, labelX + 3, labelY + height / 2);
     state.manualLayout.push({
       mark, x: point.x, y: point.y, radius,
@@ -6767,15 +7094,16 @@ function addManualMarkAt(geo) {
   };
   state.manualMarks.push(mark);
   updateManualCount();
-  render();
+  selectManualMark(mark);
   setStatus(`已添加手动标记：${formatCoord(mark.lon, mark.lat)}`);
   return mark;
 }
 
 function updateManualCount() {
-  const el = $('manual-count');
-  if (el) el.textContent = state.manualMarks.length
-    ? `${state.manualMarks.length}/${MANUAL_LIMIT}` : '';
+  const button = $('manual-clear');
+  const count = state.manualMarks.length;
+  button.disabled = !count;
+  button.title = `清空手动标记（${count}/${MANUAL_LIMIT}） · Shift + 点击添加，拖动移动，双击编辑`;
 }
 
 function clearManualMarks() {
@@ -6784,6 +7112,7 @@ function clearManualMarks() {
     return;
   }
   const count = state.manualMarks.length;
+  if (state.selectedMark) selectFeature(null);
   state.manualMarks = [];
   state.manualSeq = 0;
   updateManualCount();
@@ -6791,17 +7120,67 @@ function clearManualMarks() {
   setStatus(`已清空 ${count} 个手动标记`);
 }
 
-function renameManualMark(item) {
-  const next = window.prompt ? window.prompt('手动标记的文字', item.mark.text) : null;
-  if (next === null || next === undefined) return;
-  const text = String(next).trim().slice(0, 40);
-  if (!text) {
-    setStatus('标记文字不能为空', 'error');
-    return;
+function selectManualMark(mark) {
+  state.selected = null;
+  setMapDisclosure($('map-window-info-fold'), true);
+  state.selectedMark = mark;
+  setRightTab('selection');
+  const panel = $('selection-info');
+  panel.className = 'selection-info';
+  panel.innerHTML = '';
+  const name = document.createElement('h3');
+  name.textContent = mark.text;
+  panel.appendChild(name);
+  const facts = document.createElement('dl');
+  for (const [label, value] of [
+    ['类型', '手动标记'], ['坐标', formatCoord(mark.lon, mark.lat)],
+    ['字体', ({serif: '衬线', monospace: '等宽'})[mark.face] || '无衬线'],
+    ['字号', (mark.size ? mark.size + ' px' : '自动') + (mark.bold ? ' · 粗体' : '')],
+    ['颜色', mark.color || MANUAL_COLOUR],
+  ]) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    facts.appendChild(dt);
+    facts.appendChild(dd);
   }
-  item.mark.text = text;
+  panel.appendChild(facts);
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.textContent = '编辑标记';
+  edit.addEventListener('click', () => editManualMark(mark));
+  panel.appendChild(edit);
   render();
-  setStatus(`手动标记已改名为「${text}」`);
+}
+
+function editManualMark(mark) {
+  selectManualMark(mark);
+  $('mark-text').value = mark.text;
+  $('mark-face').value = mark.face || 'sans-serif';
+  $('mark-size').value = mark.size || '';
+  $('mark-color').value = mark.color || MANUAL_COLOUR;
+  $('mark-bold').checked = !!mark.bold;
+  $('mark-editor').showModal();
+  $('mark-text').select();
+}
+
+function wireMarkEditor() {
+  $('mark-cancel').addEventListener('click', () => $('mark-editor').close());
+  $('mark-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const mark = state.selectedMark;
+    const text = $('mark-text').value.trim();
+    if (!text || !mark) {
+      $('mark-text').select();
+      return;
+    }
+    Object.assign(mark, {
+      text, size: Number($('mark-size').value), face: $('mark-face').value,
+      color: $('mark-color').value, bold: $('mark-bold').checked,
+    });
+    $('mark-editor').close();
+    selectManualMark(mark);
+  });
 }
 
 /* ── interaction ────────────────────────────────────────────────────────── */
@@ -6863,6 +7242,7 @@ function beginStagePan(event, point) {
 }
 
 stage.addEventListener('pointerdown', (event) => {
+  if (!event.target?.closest?.('#scale-bar')) $('scale-close').hidden = true;
   if (event.target && event.target.closest
       && event.target.closest('button')) return;
   const point = stagePoint(event);
@@ -6873,6 +7253,10 @@ stage.addEventListener('pointerdown', (event) => {
     return;
   }
   if (event.button !== 0) return;
+  if (state.fullscreen) {
+    beginStagePan(event, point);
+    return;
+  }
   // 测量工具 owns the left button while it is armed: a drag draws, a press on
   // the line or a handle moves it, and Shift-drag draws a circle.
   if (measure.on && measureDown(event, point)) {
@@ -6894,7 +7278,8 @@ stage.addEventListener('pointerdown', (event) => {
   const manual = manualAt(point.x, point.y);
   if (manual) {
     beginInteraction();
-    state.manualDrag = { id: manual.mark.id };
+    selectManualMark(manual.mark);
+    state.manualDrag = { id: manual.mark.id, x: point.x, y: point.y };
     stage.setPointerCapture(event.pointerId);
     setStatus(`${manual.mark.text}：${formatCoord(manual.mark.lon, manual.mark.lat)}`);
     event.preventDefault();
@@ -6970,6 +7355,9 @@ stage.addEventListener('pointermove', (event) => {
     return;
   }
   if (state.manualDrag) {
+    const drag = state.manualDrag;
+    if (!drag.moved && Math.hypot(point.x - drag.x, point.y - drag.y) < 3) return;
+    drag.moved = true;
     if (geo) {
       const mark = state.manualMarks.find((item) => item.id === state.manualDrag.id);
       if (mark) {
@@ -7015,7 +7403,9 @@ function endDrag(event) {
     return;
   }
   if (state.manualDrag) {
+    const moved = state.manualDrag.moved;
     state.manualDrag = null;
+    if (moved && state.selectedMark) selectManualMark(state.selectedMark);
     endInteraction();
     if (event && event.pointerId !== undefined) {
       try { stage.releasePointerCapture(event.pointerId); } catch (error) { /* noop */ }
@@ -7044,10 +7434,14 @@ stage.addEventListener('pointerleave', () => {
 });
 
 stage.addEventListener('dblclick', (event) => {
+  if (state.fullscreen) {
+    setMapFullscreen(false);
+    return;
+  }
   const point = stagePoint(event);
   const manual = manualAt(point.x, point.y);
   if (manual) {
-    renameManualMark(manual);
+    editManualMark(manual.mark);
     return;
   }
   const feature = featureAt(point.x, point.y);
@@ -7189,7 +7583,10 @@ function syncMarkChips() {
     const chip = input.closest('.mark-chip');
     if (chip) chip.dataset.on = String(input.checked);
   }
-  $('marks-all').textContent = Object.values(state.marks).every(Boolean) ? '全不选' : '全选';
+  $('graticule-spacing').disabled = !state.marks.graticule;
+  const marks = Object.values(state.marks);
+  $('mark-count').textContent = `已选 ${marks.filter(Boolean).length} / ${marks.length}`;
+  $('marks-all').textContent = marks.every(Boolean) ? '全不选' : '全选';
 }
 
 /** Re-ask the light with a short delay: dragging a number is one request. */
@@ -7224,10 +7621,27 @@ function nudgeLighting(step) {
   applyLightingSoon(true);
 }
 
+const annotationModes = ['map-style-open', 'map-classes-open', 'map-geometry-open'];
+let previousPanes = null;
+const annotationSlots = new WeakMap();
+
 function setMapDisclosure(button, open) {
   const panel = $(button.getAttribute('aria-controls'));
+  // Detached panes can be outside the toolbar. Hide and restore them with it,
+  // including when measurement, fullscreen or a narrow drawer closes the bar.
+  if (panel.id === 'annot-detail' && panel.hidden === open) {
+    if (open) {
+      previousPanes ??= annotationModes;
+      for (const id of previousPanes) setMapDisclosure($(id), true);
+    } else {
+      previousPanes = annotationModes.filter(id => $(id).getAttribute('aria-expanded') === 'true');
+      for (const id of previousPanes) setMapDisclosure($(id), false);
+    }
+  }
   if (!open && document.activeElement && panel.contains(document.activeElement)) button.focus();
   panel.hidden = !open;
+  const slot = annotationSlots.get(panel);
+  if (slot) slot.hidden = !open;
   button.setAttribute('aria-expanded', String(open));
   if (button.dataset.windowLabel) {
     const label = (open ? '折叠' : '展开') + button.dataset.windowLabel;
@@ -7302,12 +7716,12 @@ function wireMapDivider(shell, column, compact, showColumn) {
   });
 }
 
-function wireMapWindows(shell, columns, showColumn) {
+function wireMapWindows(shell, columns, showColumn, resetColumns) {
   const layer = $('map-window-layer');
   const items = Array.from(document.querySelectorAll('[data-map-window]'), (panel) => {
     const column = columns.find(({side}) => side === panel.dataset.mapWindow);
-    const fold = $(panel.id + '-fold');
-    fold.dataset.windowLabel ||= panel.getAttribute('aria-label');
+    const fold = column.trigger || $(panel.id + '-fold');
+    if (!column.trigger) fold.dataset.windowLabel ||= panel.getAttribute('aria-label');
     return {
       panel, column, fold,
       expanded: fold.getAttribute('aria-expanded') === 'true',
@@ -7327,10 +7741,16 @@ function wireMapWindows(shell, columns, showColumn) {
       place(panel, parseFloat(panel.style.left), parseFloat(panel.style.top));
     }
   };
-  const dock = (item, before) => {
+  const dock = (item, before, resetOrder = false) => {
     const {panel, column} = item;
-    column.panel.insertBefore(panel, before && before.parentElement === column.panel ? before : null);
-    for (const property of ['left', 'top', 'width', 'z-index']) panel.style.removeProperty(property);
+    const slot = annotationSlots.get(panel);
+    const sibling = before && before.parentElement === column.panel ? before : null;
+    column.panel.insertBefore(panel, resetOrder ? null : slot || sibling);
+    if (slot) {
+      slot.remove();
+      annotationSlots.delete(panel);
+    }
+    for (const property of ['left', 'top', 'width', 'height', 'z-index']) panel.style.removeProperty(property);
   };
 
   for (const [index, item] of items.entries()) {
@@ -7338,28 +7758,41 @@ function wireMapWindows(shell, columns, showColumn) {
     $(panel.id + '-reset').addEventListener('click', (event) => {
       if (gesture) return;
       const next = items.slice(index + 1).find(({panel: sibling}) => sibling.parentElement === column.panel);
-      if (column.panel.hidden) showColumn(column, true);
+      if (!column.trigger && column.panel.hidden) showColumn(column, true);
       dock(item, next?.panel);
-      setMapDisclosure(fold, fold.id === 'map-window-overlay-fold' ? state.overlayOn : item.expanded);
+      if (!column.trigger) setMapDisclosure(fold, item.expanded);
       event.currentTarget?.focus({preventScroll: true});
       panel.scrollIntoView({block: 'nearest'});
     });
     panel.addEventListener('pointerdown', () => {
       if (panel.parentElement === layer) panel.style.zIndex = String(++topWindow);
     }, {capture: true});
-    $(panel.id + '-head').addEventListener('pointerdown', (event) => {
-      if (gesture || event.button !== 0 || event.target.closest('button')) return;
+    const begin = (event, edge = '') => {
+      if (gesture || event.button !== 0 || event.target.closest('button, label, input, select')) return;
       const box = panel.getBoundingClientRect();
       const origin = layer.getBoundingClientRect();
       gesture = {
         item, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
         left: box.left - origin.left, top: box.top - origin.top, width: box.width,
+        edge, height: box.height, oldWidth: panel.style.width, oldHeight: panel.style.height,
         wasFloating: panel.parentElement === layer, next: panel.nextElementSibling,
         moved: false, overDock: false,
       };
       shell.setPointerCapture(event.pointerId);
       event.preventDefault();
-    });
+    };
+    $(panel.id + '-head').addEventListener('pointerdown', event => begin(event));
+    panel.querySelector('.map-window-resize')?.addEventListener('pointerdown', event => begin(event, 'se'));
+    if (panel.classList.contains('annotation-pane')) {
+      for (const edge of ['n', 's', 'w', 'e', 'ne', 'nw', 'se', 'sw']) {
+        const handle = document.createElement('span');
+        handle.className = 'annotation-edge';
+        handle.dataset.edge = edge;
+        handle.setAttribute('aria-hidden', 'true');
+        handle.addEventListener('pointerdown', event => begin(event, edge));
+        panel.appendChild(handle);
+      }
+    }
   }
 
   shell.addEventListener('pointermove', (event) => {
@@ -7372,37 +7805,72 @@ function wireMapWindows(shell, columns, showColumn) {
       if (Math.hypot(dx, dy) < 5) return;
       gesture.moved = true;
       if (!gesture.wasFloating) {
+        // Keep adjacent panes from sliding under the one being resized.
+        if (gesture.edge && panel.classList.contains('annotation-pane')) {
+          const slot = document.createElement('div');
+          slot.style.width = width + 'px';
+          slot.style.height = gesture.height + 'px';
+          slot.style.maxWidth = '100%';
+          column.panel.insertBefore(slot, panel);
+          annotationSlots.set(panel, slot);
+        }
         layer.appendChild(panel);
         panel.style.width = `${width}px`;
       }
       panel.style.zIndex = String(++topWindow);
       panel.classList.add('map-window-moving');
     }
+    const {edge, height} = gesture;
+    if (edge) {
+      // Constrain the moving sides, keeping the opposite sides fixed.
+      const right = left + width, bottom = top + height;
+      const x = edge.includes('w') ? clamp(left + dx, 6, right - 206) : left;
+      const y = edge.includes('n') ? clamp(top + dy, 6, bottom - 115) : top;
+      const x2 = edge.includes('e') ? clamp(right + dx, x + 206, layer.clientWidth - 6) : right;
+      const y2 = edge.includes('s') ? clamp(bottom + dy, y + 115, layer.clientHeight - 6) : bottom;
+      panel.style.width = Math.round(x2 - x) + 'px';
+      panel.style.height = Math.round(y2 - y) + 'px';
+      place(panel, x, y);
+      return;
+    }
     const home = column.panel.getBoundingClientRect();
-    gesture.overDock = !column.panel.hidden && event.clientX >= home.left && event.clientX <= home.right
+    gesture.overDock = !column.free && !column.panel.hidden && event.clientX >= home.left && event.clientX <= home.right
       && event.clientY >= home.top && event.clientY <= home.bottom;
     column.panel.classList.toggle('map-drop-target', gesture.overDock);
     place(panel, left + dx, top + dy);
   });
   const finish = (event) => {
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    const {item, moved, overDock, wasFloating, left, top, next} = gesture;
+    const {item, moved, overDock, wasFloating, left, top, next, oldWidth, oldHeight} = gesture;
     gesture = null;
     if (!moved) return;
     const {panel, column} = item;
     column.panel.classList.remove('map-drop-target');
     panel.classList.remove('map-window-moving');
     if (event.type !== 'pointerup') {
+      if (!wasFloating) dock(item, next);
+      panel.style.width = oldWidth;
+      panel.style.height = oldHeight;
       if (wasFloating) place(panel, left, top);
-      else dock(item, next);
     } else if (overDock) {
       const before = Array.from(column.panel.children).find((sibling) => {
+        if (!sibling.dataset.mapWindow) return false;
         const bounds = sibling.getBoundingClientRect();
         return event.clientY < bounds.top + bounds.height / 2;
       });
       dock(item, before);
     }
   };
+  $('map-layout-reset').addEventListener('click', () => {
+    if (gesture) return;
+    resetColumns();
+    for (const item of items) {
+      dock(item, null, true);
+      setMapDisclosure(item.fold, item.expanded);
+    }
+    if ($('map-header').hidden) $('map-header-grip').click();
+    setStatus('已恢复默认工作区布局');
+  });
   shell.addEventListener('pointerup', finish);
   shell.addEventListener('lostpointercapture', finish);
   window.addEventListener('resize', () => items.forEach(({panel}) => fit(panel)));
@@ -7418,6 +7886,11 @@ function wireMapHeaderGrip() {
   let dragged = false;
   const setOpen = (open) => {
     if (open === (grip.getAttribute('aria-expanded') === 'true')) return;
+    if (!open) {
+      dismissSearch();
+      setMapDisclosure($('measure-options'), false);
+      setMapDisclosure($('map-label-options-toggle'), false);
+    }
     setMapDisclosure(grip, open);
     const label = open ? '收起顶栏' : '展开顶栏';
     grip.setAttribute('aria-label', label);
@@ -7452,7 +7925,7 @@ function wireMapHeaderGrip() {
 function wireMapWorkspace() {
   wireMapHeaderGrip();
   const shell = $('map-shell');
-  const compact = window.matchMedia('(max-width: 720px), (max-width: 950px) and (pointer: coarse)');
+  const compact = window.matchMedia('(max-width: 900px), (max-width: 950px) and (pointer: coarse)');
   const annotation = $('map-label-options-toggle');
   const columns = ['left', 'right'].map((side) => ({
     side,
@@ -7488,20 +7961,69 @@ function wireMapWorkspace() {
     compactColumn = null;
     paintColumns();
   });
-  annotation.addEventListener('click', () => {
-    const open = annotation.getAttribute('aria-expanded') === 'false';
+  const modes = annotationModes.map($);
+  const modeDocks = modes.map(mode => {
+    const panel = $(mode.getAttribute('aria-controls'));
+    mode.addEventListener('click', () => {
+      setMapDisclosure(mode, panel.hidden);
+      if (!panel.hidden) panel.scrollIntoView({block: 'nearest'});
+    });
+    $(panel.id + '-close').addEventListener('click', () => {
+      setMapDisclosure(mode, false);
+      mode.focus({preventScroll: true});
+    });
+    return {side: panel.dataset.mapWindow, panel: $('map-annotation-panes'), trigger: mode, free: true};
+  });
+  const closeOptions = () => {
+    setMapDisclosure(annotation, false);
+    annotation.focus({preventScroll: true});
+  };
+  $('annot-detail-fold').addEventListener('click', closeOptions);
+  const showAnnotations = open => {
+    if (open) setMapDisclosure($('measure-options'), false);
     if (open && compact.matches) {
       compactColumn = null;
       paintColumns();
     }
     setMapDisclosure(annotation, open);
+  };
+  annotation.addEventListener('click', () => showAnnotations($('annot-detail').hidden));
+  $('labels-toggle').addEventListener('click', () => {
+    if (state.labels && previousPanes === null) showAnnotations(true);
+  });
+  // Also works after the annotation panel has been dragged out of the header.
+  shell.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || $('annot-detail').hidden ||
+        event.target.closest('#search-form') || state.fullscreen) return;
+    event.stopPropagation();
+    const focused = event.target.closest('.annotation-pane');
+    const active = focused && modes.find(mode => mode.getAttribute('aria-controls') === focused.id);
+    if (active) {
+      setMapDisclosure(active, false);
+      active.focus({preventScroll: true});
+    } else closeOptions();
+  });
+  $('map-measure').addEventListener('click', () => {
+    if (measure.on) setMapDisclosure(annotation, false);
+    setMapDisclosure($('measure-options'), false);
   });
   for (const button of document.querySelectorAll('[data-map-fold]')) {
     button.addEventListener('click', () => {
       if (!button.disabled) setMapDisclosure(button, button.getAttribute('aria-expanded') === 'false');
     });
   }
-  wireMapWindows(shell, columns, showColumn);
+  const toolDock = {side: 'tools', panel: $('map-annotation-home'), trigger: annotation};
+  const measureDock = {side: 'measure', panel: $('measure-home'), trigger: $('measure-options'), free: true};
+  wireMapWindows(shell, [...columns, toolDock, ...modeDocks, measureDock], showColumn, () => {
+    for (const column of columns) {
+      shell.style.removeProperty('--map-' + column.side + '-width');
+      column.desktopOpen = true;
+    }
+    compactColumn = null;
+    setMapDisclosure(annotation, false);
+    previousPanes = null;
+    paintColumns();
+  });
   paintColumns();
 }
 
@@ -7517,7 +8039,13 @@ function updateMapHemispheres() {
 function setMapFullscreen(on) {
   state.fullscreen = !!on;
   if (document.body) document.body.classList.toggle('map-fullscreen', state.fullscreen);
-  if ($('map-exit-fullscreen')) $('map-exit-fullscreen').hidden = !state.fullscreen;
+  if (on) {
+    setMapDisclosure($('measure-options'), false);
+    setMapDisclosure($('map-label-options-toggle'), false);
+    dismissSearch();
+    hideTooltip();
+  }
+  $(on ? 'map-stage' : 'map-fullscreen').focus({preventScroll: true});
   if ($('map-fullscreen')) {
     $('map-fullscreen').setAttribute('aria-pressed', String(state.fullscreen));
   }
@@ -7526,7 +8054,13 @@ function setMapFullscreen(on) {
   resizeCanvas();
   render();
   scheduleFeatures();
-  if (state.fullscreen) setStatus('全屏地图');
+  setStatus(state.fullscreen ? '全屏地图' : '就绪');
+}
+
+function paintRange(input) {
+  const min = Number(input.min || 0), max = Number(input.max || 100);
+  const fraction = min === max ? 0 : (Number(input.value) - min) / (max - min);
+  input.style.setProperty('--ui-range', (100 * fraction).toFixed(2) + '%');
 }
 
 function wire() {
@@ -7555,25 +8089,27 @@ function wire() {
   if ($('map-measure')) {
     $('map-measure').addEventListener('click', () => setMapMeasure(!measure.on));
   }
-  if ($('map-exit-fullscreen')) {
-    $('map-exit-fullscreen').addEventListener('click', () => setMapFullscreen(false));
+  const search = $('search-form');
+  search.addEventListener('submit', runSearch);
+  for (const type of ['focusin', 'pointerdown']) {
+    document.addEventListener(type, event => {
+      if (!search.contains(event.target)) dismissSearch();
+    });
   }
-  $('search-form').addEventListener('submit', runSearch);
   // Search-as-you-type: the catalogue is small and already in memory on the
   // server, so waiting for Enter made a working search look broken.  An empty
   // box closes the list; one character is enough to ask.
-  let searchTimer = null;
   let composing = false;
   const searchSoon = () => {
-    clearTimeout(searchTimer);
+    dismissSearch();
     const text = $('search-input').value.trim();
-    if (!text) {
-      $('search-results').hidden = true;
-      return;
-    }
+    if (!text) return;
     searchTimer = setTimeout(() => runSearch(), 180);
   };
-  $('search-input').addEventListener('compositionstart', () => { composing = true; });
+  $('search-input').addEventListener('compositionstart', () => {
+    composing = true;
+    dismissSearch();
+  });
   $('search-input').addEventListener('compositionend', () => {
     composing = false;
     searchSoon();
@@ -7584,7 +8120,12 @@ function wire() {
     if (!composing) searchSoon();
   });
   $('search-input').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') $('search-results').hidden = true;
+    if (composing || event.isComposing) return;
+    if (event.key === 'Escape') dismissSearch();
+    if (event.key === 'ArrowDown' && !$('search-results').hidden) {
+      event.preventDefault();
+      $('search-results').children[0]?.focus();
+    }
   });
   $('classes-all').addEventListener('click', () => setAllLayers(true));
   $('classes-none').addEventListener('click', () => setAllLayers(false));
@@ -7743,6 +8284,13 @@ function wire() {
       if ($(id).disabled) return;
       if (state.overlayOn) {
         state[key] = !state[key];
+        if (!state.overlayContours && !state.overlayColors) {
+          // Preserve the last visible layer for the next master toggle.
+          state.overlayOn = false;
+          state[key] = true;
+          overlayRangeRequest += 1;
+          state.overlayRangeKey = '';
+        }
       } else {
         state.overlayOn = true;
         state.overlayContours = key === 'overlayContours';
@@ -7754,6 +8302,18 @@ function wire() {
       overlayTilesChanged();
     });
   }
+  bindMapScaleWidget('scale-bar', 'scale-grip', state.scaleBar, drawScaleBar, false);
+  $('map-scale-toggle').addEventListener('click', () => setScaleBarVisible(!state.scaleBar.visible));
+  $('scale-bar').addEventListener('click', event => {
+    if (!event.target?.closest?.('button')) $('scale-close').hidden = false;
+  });
+  $('scale-close').addEventListener('click', () => {
+    setScaleBarVisible(false);
+    $('map-scale-toggle').focus({preventScroll: true});
+  });
+  bindMapScaleWidget('map-colorbar', 'map-colorbar-grip', state.overlayColorbar, drawMapColorbar, true);
+  $('overlay-map-colorbar').addEventListener('change', drawMapColorbar);
+  $('overlay-colorbar-step').addEventListener('change', drawMapColorbar);
   if ($('overlay-options')) {
     const schedule = () => {
       overlayValues();
@@ -7869,7 +8429,7 @@ function wire() {
     state.earthPanY = 0;
     updateOverlayAvailability();
     clampCenter();
-    state.tiles.clear();
+    clearTileCache(state.tiles);
     clearProjectionSource();
     render();
     scheduleFeatures();
@@ -7878,7 +8438,7 @@ function wire() {
 
   // Observation: every edit is the request; there is no apply button left.
   updateMapHemispheres();
-  for (const id of ['light-when', 'light-tz', 'light-lat', 'light-lon']) {
+  for (const id of ['light-when', 'light-tz', 'light-lat', 'light-lon', 'light-height']) {
     const input = $(id);
     if (!input) continue;
     input.addEventListener('change', () => {
@@ -7913,7 +8473,7 @@ function wire() {
     } else {
       state.lightingOn = false;
       state.lightingKey = '';
-      state.tiles.clear();
+      clearTileCache(state.tiles);
       state.baseTexture = {};
       render();
     }
@@ -7943,6 +8503,8 @@ function wire() {
     render();
   });
   wireMapWorkspace();
+  wireMarkEditor();
+  wireProfileSettings();
   wireMeasureChart();
   wirePhotoLibrary();
   wireRightTabs();
@@ -7984,10 +8546,15 @@ function wire() {
       render();
     });
   }
+  function displayValue(id, text) {
+    $(id + '-value').textContent = text;
+    $(id).setAttribute('aria-valuetext', text);
+  }
   if ($('base-brightness')) {
     const brightness = $('base-brightness');
     const applyBrightness = () => {
       state.brightness = Number(brightness.value) || 1;
+      displayValue('base-brightness', Math.round(state.brightness * 100) + '%');
       render();
     };
     brightness.addEventListener('input', applyBrightness);
@@ -8013,47 +8580,15 @@ function wire() {
       render();
     });
   }
-  if ($('low-sun-static')) {
-    $('low-sun-static').addEventListener('change', (event) => {
-      const on = event.target.checked;
-      const label = event.target.closest('.switch-chip');
-      if (label) label.dataset.on = String(on);
-      if (on) {
-        state.lowSunPrevLighting = state.lightingOn;
-        state.lowSunPrevEarthshine = state.earthshine;
-        state.lowSunPrevTexture = state.surfaceTexture;
-        state.lightingOn = false;
-        state.earthshine = false;
-        state.surfaceTexture = false;
-        if ($('light-on')) $('light-on').checked = false;
-        if ($('earthshine-on')) $('earthshine-on').checked = false;
-        if ($('surface-texture')) $('surface-texture').checked = false;
-        for (const id of ['light-on', 'earthshine-on', 'surface-texture']) {
-          if ($(id)) $(id).disabled = true;
-        }
-        if ($('low-sun-direction')) $('low-sun-direction').disabled = false;
-      } else {
-        state.lightingOn = state.lowSunPrevLighting;
-        state.earthshine = state.lowSunPrevEarthshine;
-        state.surfaceTexture = state.lowSunPrevTexture;
-        if ($('light-on')) $('light-on').checked = state.lightingOn;
-        if ($('earthshine-on')) $('earthshine-on').checked = state.earthshine;
-        if ($('surface-texture')) $('surface-texture').checked = state.surfaceTexture;
-        for (const id of ['light-on', 'earthshine-on', 'surface-texture']) {
-          if ($(id)) $(id).disabled = false;
-        }
-        if ($('low-sun-direction')) $('low-sun-direction').disabled = true;
-      }
-      state.lowSunStatic = on;
-      state.lightingKey = state.lightingOn ? state.lightingKey : '';
-      clearBaseCaches();
-      render();
-    });
-  }
+  $('low-sun-static').addEventListener('change', (event) => {
+    setLowSun(event.target.checked);
+    render();
+  });
   if ($('map-contrast')) {
     let contrastTimer = null;
     const applyContrast = () => {
       state.contrast = Math.max(0.5, Math.min(2, Number($('map-contrast').value) || 1));
+      displayValue('map-contrast', state.contrast.toFixed(2));
       if (contrastTimer) clearTimeout(contrastTimer);
       contrastTimer = setTimeout(() => {
         contrastTimer = null;
@@ -8081,6 +8616,7 @@ function wire() {
     let shadowTimer = null;
     const applyShadow = () => {
       state.shadowBias = Number($('shadow-bias').value) || 0;
+      displayValue('shadow-bias', state.shadowBias.toFixed(2));
       if (shadowTimer) clearTimeout(shadowTimer);
       shadowTimer = setTimeout(() => {
         shadowTimer = null;
@@ -8099,9 +8635,8 @@ function wire() {
     selectFeature(null);
   });
   $('copy-coords').addEventListener('click', async () => {
-    const text = state.pointer
-      ? formatCoord(state.pointer.lon, state.pointer.lat)
-      : formatCoord(state.centerLon, state.centerLat);
+    const point = state.selectedMark || state.pointer;
+    const text = point ? formatCoord(point.lon, point.lat) : formatCoord(state.centerLon, state.centerLat);
     try {
       await navigator.clipboard.writeText(text);
       setStatus('坐标已复制');
@@ -8120,6 +8655,7 @@ function wire() {
     link.click();
   });
   document.addEventListener('keydown', (event) => {
+    if ($('mark-editor').open) return;
     if (event.target && /input|textarea|select/i.test(event.target.tagName)) return;
     if (event.key === '+' || event.key === '=') { zoomCommand(1.6); event.preventDefault(); }
     else if (event.key === '-' || event.key === '_') { zoomCommand(1 / 1.6); event.preventDefault(); }
@@ -8129,11 +8665,17 @@ function wire() {
     else if (event.key === 'ArrowUp') { panBy(0, 0.18); event.preventDefault(); }
     else if (event.key === 'ArrowDown') { panBy(0, -0.18); event.preventDefault(); }
     else if (event.key === 'Escape') {
-      $('search-results').hidden = true;
+      dismissSearch();
       if (state.fullscreen) setMapFullscreen(false);
     }
   });
   window.addEventListener('resize', resizeCanvas);
+  // Read the final value after the density detents and double-click resets.
+  for (const slider of document.querySelectorAll('input[type="range"]')) {
+    const paint = () => paintRange(slider);
+    paint();
+    for (const event of ['input', 'change', 'dblclick']) slider.addEventListener(event, paint);
+  }
   if (window.ResizeObserver) {
     new ResizeObserver(() => resizeCanvas()).observe(stage);
   }

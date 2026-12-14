@@ -53,7 +53,7 @@ from .models import (
 )
 from .observer import Observer
 from .phases import ecliptic_longitude_difference_deg, moon_age, phase_name
-from .riseset import RiseSetMode, rise_set_transit, transit_details
+from .riseset import RiseSetMode, RiseSetOptions, rise_set_transit, transit_details
 from .timeutil import SYNODIC_MONTH_DAYS, to_et, to_utc, utc_now
 
 __all__ = [
@@ -288,11 +288,14 @@ def moon_report(
     when=None,
     *,
     rise_set_mode: "RiseSetMode | str" = RiseSetMode.OBSERVATIONAL,
+    rise_set_options: RiseSetOptions | None = None,
     with_transit_details: bool = True,
 ) -> MoonReport:
     """Instantaneous state plus rise, transit and set for the same cycle."""
     state = moon_state(observer, when)
-    events = rise_set_transit(state.observer, state.et, mode=rise_set_mode)
+    events = rise_set_transit(
+        state.observer, state.et, mode=rise_set_mode, options=rise_set_options,
+    )
     details = (
         transit_details(state.observer, to_et(events.transit_utc))
         if with_transit_details and events.transit_utc is not None

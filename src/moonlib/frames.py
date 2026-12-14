@@ -205,8 +205,11 @@ def parallactic_angle(
 # observer position
 # ---------------------------------------------------------------------------
 def earth_fixed_frame(et: float) -> str:
-    """Use measured/predicted Earth orientation where the binary PCK covers ET."""
-    if any(start <= et <= end for start, end in kernel_session().earth_orientation_coverage):
+    """Use the binary Earth orientation where SPICE can compute a full state."""
+    # SPKCPO evaluates the Earth's rotation at neighboring epochs when it
+    # computes the station velocity. Leave room on both sides of each interval.
+    if any(start + 1.0 <= et <= end - 1.0
+           for start, end in kernel_session().earth_orientation_coverage):
         return "ITRF93"
     return "IAU_EARTH"
 

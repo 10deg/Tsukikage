@@ -39,17 +39,24 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Optional, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
 from .eclipse import LunarEclipse, eclipse_state
+from .umbrelume import spectral_profile
 from .errors import MoonlibError
 from .frames import (
     angular_separation,
+    body_fixed_from_j2000,
     body_position_moon_frame,
+    body_fixed_from_j2000,
     direction_in_moon_frame,
+    j2000_from_body_fixed,
+    moon_fixed_unit_vector,
     observer_position_moon_frame,
+    observer_zenith,
     position_from_earth,
     vector_to_spherical,
 )
@@ -1574,6 +1581,28 @@ def _occlusion(
     return blocked
 
 
+def point_in_solar_shadow(terrain: MoonTerrain, lon: float, lat: float,
+                          sun_direction: np.ndarray) -> bool:
+    """Test direct sunlight at a DEM point using the renderer's shadow march."""
+    height = float(terrain.height_km(lon, lat))
+    if not math.isfinite(height):
+        return False
+    radial = moon_fixed_unit_vector(lat, lon)
+    surface = radial * (terrain.reference_radius_km + height)
+    normal = np.asarray(terrain.normals(lon, lat), dtype=float)
+    if not np.isfinite(normal).all():
+        return False
+    solar_rays = _disk_samples(sun_direction, math.radians(SOLAR_ANGULAR_RADIUS_DEG), 7)
+    above_surface = solar_rays @ normal > 0.0
+    blocked = _occlusion(
+        np.broadcast_to(surface, solar_rays.shape), solar_rays, terrain,
+        steps=96, max_range_km=MoonRenderSettings.shadow_range_km,
+        pixel_km=terrain.dem.km_per_pixel(0),
+        sin_elevation=solar_rays @ radial, active=above_surface,
+    )
+    return bool(np.all(~above_surface | blocked))
+
+
 # ---------------------------------------------------------------------------
 # rendering
 # ---------------------------------------------------------------------------
@@ -1702,7 +1731,8 @@ def _shade_rays(
     sample_km: float,
     steps: int,
     sky_shape: Optional[Tuple[int, int]] = None,
-    eclipse: Optional[LunarEclipse] = None,
+    eclipse_light: Optional[Callable[[np.ndarray], Dict[str, np.ndarray]]] = None,
+    eclipse_diagram: Optional[LunarEclipse] = None,
     normal_terrain: Optional[MoonTerrain] = None,
     cancel: Optional[Any] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
@@ -1717,7 +1747,7 @@ def _shade_rays(
     is a renderer that lays its band out on a grid; it is what lets the sky
     visibility be evaluated coarsely and read back bilinearly.
 
-    *eclipse* replaces the Sun with the Earth's shadow, point by point: the
+    *eclipse_light* applies the Earth's shadow to the Sun, point by point: the
     direct term is scaled by the visible fraction of the solar disc, and the
     umbra gains the atmosphere's refracted copper-and-turquoise glow.  ``None``
     is the ordinary Moon, bit for bit the path it was before this parameter.
@@ -1725,7 +1755,6 @@ def _shade_rays(
     *normal_terrain* supplies optional filtered normals for the direct solar
     photometry. Visibility and ray intersections still use *terrain*.
     """
-    del ground_km  # shadows march at the sub-sample footprint, not the pixel
     hit, points = _march_view_rays(
         origin, flat, terrain, level, options, sample_km, steps=steps,
         cancel=cancel,
@@ -1747,6 +1776,8 @@ def _shade_rays(
 
     sun = np.asarray(view.sun_direction, dtype=np.float64)
     hit_points = points[hit]
+    if eclipse_diagram is not None:
+        block["diagram"] = eclipse_diagram.diagram(hit_points, ground_km)
     lon, lat = _spherical_from_cartesian(hit_points)
     normals = np.asarray(terrain.normals(lon, lat, level), dtype=np.float64)
     if not options.surface_texture:
@@ -1871,7 +1902,7 @@ def _shade_rays(
             block["sky_visibility_min"] = float(np.min(sky[in_shadow]))
             block["sky_ambient_pixels"] = int(np.count_nonzero(in_shadow))
             direct = direct + options.sky_ambient * albedo * sky[:, None]
-    if eclipse is not None and eclipse.active:
+    if eclipse_light is not None:
         # The Earth's shadow is a property of each point, not of the frame:
         # across the Moon the direction to the Earth moves by its own angular
         # radius, which is larger than the whole umbra, so the shadow edge can
@@ -1879,8 +1910,10 @@ def _shade_rays(
         # place.  The direct term is everything the Sun still delivers --
         # including the sky fill, which is scattered sunlight too -- and the
         # refracted term is the atmosphere's own glow inside the umbra.
-        light = eclipse.surface_light(hit_points)
-        direct = direct * light["sun_visible"][:, None] * light["sun_tint"]
+        light = eclipse_light(hit_points)
+        direct = direct * light["sun_visible"][:, None]
+        if "sun_tint" in light:
+            direct *= light["sun_tint"]
         earth_cosine = np.clip(
             np.einsum("ij,ij->i", normals, light["earth_direction"]), 0.0, 1.0
         )
@@ -1892,6 +1925,9 @@ def _shade_rays(
             roughness_deg=options.roughness_deg,
         )
         direct = direct + albedo * light["refracted"] * airlight[:, None]
+        if options.eclipse_model == "umbrelume":
+            # CIE conversion can put very saturated spectra outside linear sRGB.
+            np.maximum(direct, 0.0, out=direct)
         block["eclipse_visible_mean"] = float(np.mean(light["sun_visible"]))
         block["eclipse_visible_min"] = float(np.min(light["sun_visible"]))
         block["eclipse_refracted_peak"] = float(np.max(light["refracted"]))
@@ -1961,14 +1997,14 @@ def _render_bands(
     eclipse: Optional[LunarEclipse] = None,
     cancel: Optional[Any] = None,
     keep_disk_alpha: bool = False,
-) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any], Optional[np.ndarray]]:
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any], Optional[np.ndarray], Optional[np.ndarray]]:
     """Trace and shade a whole frame, one band of rows at a time.
 
     *band_directions* is called with ``(row_start, row_stop)`` and returns the
     unit view directions for that band, so the whole-disk camera and a targeted
     close-up camera share every line of the shading pipeline.
 
-    Returns the two radiance fields, statistics and optional disk coverage
+    Returns the radiance fields, statistics, optional coverage and diagram
     at output resolution, with the radiance box-averaged over the sub-samples.
     """
     shape = (fine_height // samples, fine_width // samples)
@@ -1994,8 +2030,20 @@ def _render_bands(
         "sky_ambient": float(options.sky_ambient),
         "sky_samples": int(options.sky_samples) if options.sky_ambient > 0.0 else 0,
     }
+    eclipse_light = None
+    diagram = None
     if eclipse is not None:
         stats["eclipse"] = eclipse.to_dict()
+        if eclipse.active:
+            stats["eclipse_model"] = options.eclipse_model
+            if options.eclipse_model == "umbrelume":
+                profile = spectral_profile(options.eclipse_aerosol, options.eclipse_ozone_du,
+                                           options.eclipse_aod550, options.eclipse_rh)
+                eclipse_light = partial(profile.surface_light, eclipse)
+            elif options.eclipse_model == "simple":
+                diagram = np.zeros(shape + (3,), dtype=np.uint8)
+            else:
+                eclipse_light = eclipse.surface_light
     normal_terrain = None
     if int(options.terrain_denoise) == 3:
         normal_terrain = _terrain_with_denoised_level(
@@ -2027,7 +2075,8 @@ def _render_bands(
             sample_km=sample_km,
             steps=steps,
             sky_shape=((row_stop - row_start), fine_width),
-            eclipse=eclipse,
+            eclipse_light=eclipse_light,
+            eclipse_diagram=eclipse if diagram is not None else None,
             normal_terrain=normal_terrain,
             cancel=cancel,
         )
@@ -2036,6 +2085,15 @@ def _render_bands(
             hits_per_pixel = hit.reshape(
                 (row_stop - row_start) // samples, samples, fine_width // samples, samples,
             )
+            if diagram is not None:
+                # Each worker owns a disjoint output band. Average opacity
+                # over hits only. The two strokes already include coverage.
+                layer = np.zeros((hit.size, 3), dtype=np.uint8)
+                layer[hit] = block.pop("diagram")
+                layer = layer.reshape(*hits_per_pixel.shape, 3)
+                avg = layer.mean(axis=(1, 3))
+                avg[..., 0] *= samples ** 2 / np.maximum(hits_per_pixel.sum(axis=(1, 3)), 1)
+                diagram[row_start // samples:row_stop // samples] = np.rint(avg)
             if keep_disk_alpha:
                 mask = np.rint(255.0 * hits_per_pixel.mean(axis=(1, 3))).astype(np.uint8)
             else:
@@ -2139,7 +2197,7 @@ def _render_bands(
     stats["earthshine_to_sunlit_ratio"] = float(ratio)
     if ratio > 0.0:
         stats["earthshine_magnitudes_below_sunlit"] = float(-2.5 * math.log10(ratio))
-    return sunlit, earthlit, stats, disk_mask if keep_disk_alpha else None
+    return sunlit, earthlit, stats, disk_mask if keep_disk_alpha else None, diagram
 
 
 #: The fraction of the lit pixels ``"top_mean"`` averages over.
@@ -2193,6 +2251,20 @@ def _straight_disk_radiance(radiance: np.ndarray, alpha: np.ndarray) -> None:
     radiance[edge] *= (255.0 / alpha[edge])[:, None]
 
 
+def _paint_eclipse_diagram(image: np.ndarray, layer: Optional[np.ndarray], white: float = 1.0) -> None:
+    """Composite the schematic into a writable linear image, never the I/F planes."""
+    if layer is None:
+        return
+    for top in range(0, len(image), 128):
+        pixels = image[top:top + 128]
+        masks = layer[top:top + 128].astype(np.float32) / 255.0
+        pixels *= 1.0 - masks[..., :1]
+        for channel, colour in ((1, (1.0, 0.63, 0.23)), (2, (0.32, 0.64, 1.0))):
+            alpha = masks[..., channel]
+            edge = alpha > 0
+            pixels[edge] += (white * np.asarray(colour) - pixels[edge]) * (0.88 * alpha[edge, None])
+
+
 def _finish_render(
     view: MoonView,
     options: MoonRenderSettings,
@@ -2205,6 +2277,7 @@ def _finish_render(
     terrain: Optional[MoonTerrain] = None,
     cancel: Optional[Any] = None,
     disk_alpha: Optional[np.ndarray] = None,
+    diagram: Optional[np.ndarray] = None,
 ) -> MoonRender:
     """Expose, tone-map and package a traced frame.
 
@@ -2272,11 +2345,21 @@ def _finish_render(
     exposure_scale = 1.0
     if options.auto_exposure and anchor > 0.0:
         exposure_scale = 1.0 / anchor
+    highlight_strength = 0.0
+    if stats.get("eclipse_model") == "umbrelume":
+        penumbra = min(1.0, float(stats["eclipse"]["penumbral_magnitude"]))
+        # Ease out of regular lunar metering through ingress. At totality the
+        # exposure is relative to the normal full-Moon albedo, as on the demo.
+        progress = min(1.0, (magnitude + 0.15 * penumbra) / 1.15)
+        highlight_strength = progress ** 2 * (3.0 - 2.0 * progress)
+        eclipse_scale = 2.0 ** options.eclipse_ev / max(float(options.normal_albedo), _TINY)
+        exposure_scale *= (eclipse_scale / exposure_scale) ** highlight_strength
     exposure_scale *= float(2.0 ** options.exposure_ev)
     stats["exposure_scale"] = exposure_scale
     stats["exposure_meter"] = str(options.exposure_meter)
+    stats["eclipse_highlight_strength"] = highlight_strength
     photo_strength = 0.0
-    if options.eclipse_photo_hdr and magnitude > 0.0:
+    if diagram is None and options.eclipse_photo_hdr and magnitude > 0.0:
         # Keep the grade near both contacts with totality. Deeper in the
         # umbra, the meter already exposes for the dark Moon.
         entering = float(np.clip(magnitude / 0.32, 0.0, 1.0))
@@ -2292,19 +2375,25 @@ def _finish_render(
             _check_cancelled(cancel)
             rows = slice(top, top + 128)
             radiance = sunlit_image[rows] + earthlit_image[rows] if total is None else total[rows]
+            if diagram is not None:
+                _paint_eclipse_diagram(radiance, diagram[rows], 1.0 / exposure_scale)
             if disk_alpha is not None:
                 _straight_disk_radiance(radiance, disk_alpha[rows])
             display[rows] = apply_tone_mapping(
                 radiance, tone=options.tone, scale=exposure_scale,
                 eclipse_hdr_strength=photo_strength,
+                eclipse_highlight_strength=highlight_strength,
             )
     else:
+        if diagram is not None:
+            _paint_eclipse_diagram(total, diagram, 1.0 / exposure_scale)
         if disk_alpha is not None:
             _straight_disk_radiance(total, disk_alpha)
         display = apply_tone_mapping(
             total, tone=options.tone, auto_exposure=options.auto_exposure,
             asinh_softening=options.asinh_softening, scale=exposure_scale,
             eclipse_hdr_strength=photo_strength,
+            eclipse_highlight_strength=highlight_strength,
         )
     _check_cancelled(cancel)
     return MoonRender(
@@ -2317,6 +2406,7 @@ def _finish_render(
         region=region,
         terrain=terrain,
         disk_alpha=disk_alpha,
+        eclipse_overlay=diagram,
     )
 
 
@@ -2335,6 +2425,14 @@ def _frame_grid(
     columns = np.arange(fine_width, dtype=np.float64) - 0.5 * (fine_width - 1)
     rows = 0.5 * (fine_height - 1) - np.arange(fine_height, dtype=np.float64)
     return columns * sample_scale, rows * sample_scale, fine_width, fine_height
+
+
+def _mirrored_basis(
+    right: np.ndarray, up: np.ndarray, mirror: str,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Reflect a film-plane axis while keeping the pointing direction."""
+    return (-right if mirror == "horizontal" else right,
+            -up if mirror == "vertical" else up)
 
 
 def render_moon(
@@ -2412,10 +2510,7 @@ def render_moon(
 
     eclipse = None if view.artificial_light else eclipse_state(view.et)
     forward, right, up = _camera_basis(view)
-    if options.mirror == "horizontal":
-        right = -right
-    elif options.mirror == "vertical":
-        up = -up
+    right, up = _mirrored_basis(right, up, options.mirror)
     origin = float(view.distance_km) * np.asarray(
         view.observer_direction, dtype=np.float64
     )
@@ -2446,7 +2541,7 @@ def render_moon(
     )
 
     build_band = _band_direction_builder(forward, right, up, columns, rows)
-    sunlit, earthlit, stats, disk_alpha = _render_bands(
+    sunlit, earthlit, stats, disk_alpha, diagram = _render_bands(
         origin,
         terrain,
         view,
@@ -2469,7 +2564,8 @@ def render_moon(
         options.disk_fraction * min(options.width, options.height)
     )
     return _finish_render(view, options, sunlit, earthlit, stats,
-                          exposure_hint=exposure_hint, cancel=cancel, disk_alpha=disk_alpha)
+                          exposure_hint=exposure_hint, cancel=cancel, disk_alpha=disk_alpha,
+                          diagram=diagram)
 
 
 def _band_direction_builder(
@@ -2877,7 +2973,7 @@ def render_region(
     )
     eclipse = None if view.artificial_light else eclipse_state(view.et)
 
-    sunlit, earthlit, stats, _ = _render_bands(
+    sunlit, earthlit, stats, _, diagram = _render_bands(
         observer_position,
         terrain,
         view,
@@ -2886,7 +2982,9 @@ def render_region(
         fine_height=fine_height,
         samples=samples,
         band_rows=_band_rows(fine_width, fine_height, samples),
-        band_directions=_band_direction_builder(forward, right, up, columns, rows),
+        band_directions=_band_direction_builder(
+            forward, *_mirrored_basis(right, up, options.mirror), columns, rows,
+        ),
         ground_km=ground_km,
         sample_km=sample_km,
         level=level,
@@ -2906,7 +3004,7 @@ def render_region(
     stats["incidence_deg"] = region.incidence_deg
     stats["terrain_limited"] = region.terrain_limited
     return _finish_render(view, options, sunlit, earthlit, stats, region=region,
-                          exposure_hint=exposure_hint, terrain=terrain)
+                          exposure_hint=exposure_hint, terrain=terrain, diagram=diagram)
 
 
 def _region_coverage(
@@ -4715,7 +4813,9 @@ def _terrain_for_footprint(
     while (span_lon * pixels_per_degree / stride
            * span_lat * pixels_per_degree / stride) > _MAX_WINDOW_PIXELS:
         stride *= 2
-        if stride > 64:
+        # A fine whole-disk pyramid can beat a strided source window.
+        # Keep equal-resolution windows aligned with the source grid.
+        if stride > 64 or chosen[1] * stride > base.dem.km_per_pixel(0) * (1 + 1e-9):
             return None
     box = (
         footprint["lon_min"] - margin_deg,
@@ -4972,6 +5072,16 @@ def eclipse_photo_exposure(exposed: np.ndarray, strength: float) -> np.ndarray:
     return pixels * (1.0 + strength * (gain - 1.0))[..., None]
 
 
+def eclipse_highlight_rolloff(exposed: np.ndarray, strength: float, ceiling: float = 1.0) -> np.ndarray:
+    """Ease the start of Umbrelume's hue-preserving highlight shoulder."""
+    knee = 1.0 - 0.4 * strength
+    peak = np.max(exposed, axis=-1)
+    headroom = np.maximum(peak / ceiling - knee, 0.0) / (2.0 - knee)
+    mapped = ceiling * (knee + (1.0 - knee) * headroom / (1.0 + headroom))
+    gain = np.divide(mapped, peak, out=np.ones_like(peak), where=peak > knee * ceiling)
+    return exposed * gain[..., None]
+
+
 def apply_tone_mapping(
     radiance: np.ndarray,
     *,
@@ -4983,6 +5093,7 @@ def apply_tone_mapping(
     key: float = 1.0,
     scale: Optional[float] = None,
     eclipse_hdr_strength: float = 0.0,
+    eclipse_highlight_strength: float = 0.0,
 ) -> np.ndarray:
     """Map linear radiance onto displayable values in ``[0, 1]``.
 
@@ -5017,6 +5128,8 @@ def apply_tone_mapping(
         ``None`` keeps the historical behaviour (meter here, on *reference*).
     eclipse_hdr_strength
         Blend of the eclipse photographic curve in exposed RGB, from 0 to 1.
+    eclipse_highlight_strength
+        Blend of the Umbrelume display highlight shoulder with ordinary sRGB.
     """
     kind = as_tone_mapping(tone)
     data = np.asarray(radiance, dtype=np.float64)
@@ -5033,6 +5146,8 @@ def apply_tone_mapping(
     exposed = np.maximum(data * factor, 0.0)
     if eclipse_hdr_strength > 0.0:
         exposed = eclipse_photo_exposure(exposed, eclipse_hdr_strength)
+    if kind is ToneMapping.SRGB and eclipse_highlight_strength > 0.0:
+        exposed = eclipse_highlight_rolloff(exposed, eclipse_highlight_strength)
 
     if kind is ToneMapping.LINEAR:
         out = exposed
@@ -5073,6 +5188,7 @@ def view_summary(view: MoonView) -> Dict[str, Any]:
         "when_utc": view.when_utc.isoformat(),
         "observer": view.observer.as_dict(),
         "viewpoint": view.viewpoint.value,
+        "sky_rotation_deg": disk_sky_rotation_deg(view),
         "distance_km": view.distance_km,
         "angular_diameter_deg": view.angular_diameter_deg,
         "libration_lon_deg": view.libration_lon_deg,
@@ -5086,6 +5202,7 @@ def view_summary(view: MoonView) -> Dict[str, Any]:
         "moon_magnitude": moon_magnitude(view.phase_angle_deg, view.distance_km),
         "illuminated_percent": view.illuminated_percent,
         "bright_limb_position_angle_deg": view.bright_limb_position_angle_deg,
+        "sky_rotation_deg": disk_sky_rotation_deg(view),
         "earth_distance_km": view.earth_distance_km,
         "earth_angular_diameter_deg": view.earth_angular_diameter_deg,
         "earth_illuminated_percent": view.earth_illuminated_percent,
@@ -5099,3 +5216,16 @@ def view_summary(view: MoonView) -> Dict[str, Any]:
         # {"kind": "none"}, and the page simply does not draw the row.
         "eclipse": eclipse_state(view.et).to_dict(),
     }
+
+
+def disk_sky_rotation_deg(view: MoonView) -> Optional[float]:
+    """Clockwise image roll that puts the observer's zenith at the top."""
+    if view.viewpoint is not Viewpoint.EARTH:
+        return None
+    earth_up = j2000_from_body_fixed(view.et) @ observer_zenith(view.observer)
+    zenith = body_fixed_from_j2000(view.et, "MOON_ME") @ earth_up
+    _, right, up = _camera_basis(view)
+    horizontal, vertical = float(np.dot(zenith, right)), float(np.dot(zenith, up))
+    if math.hypot(horizontal, vertical) < 1e-9:
+        return None
+    return -math.degrees(math.atan2(horizontal, vertical))

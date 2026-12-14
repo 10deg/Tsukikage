@@ -78,7 +78,7 @@ from moonlib.outlines import (  # noqa: E402
     outlines_available,
 )
 
-MAP_VERSION = "1.3.0"
+MAP_VERSION = "1.3.1"
 MAP_STATIC = Path(__file__).resolve().parent / "map"
 TILE_PX = 256
 MIN_ZOOM = 0
@@ -592,12 +592,8 @@ class LunarMapService:
     def _detail_source_path(self):
         """The finest global raster that is finer than the baked pyramid.
 
-        This deliberately uses :func:`discover_dem_sources`, **not**
-        :func:`global_dem_sources`: the latter is filtered by
-        ``set_preferred_dem()``, and the simulator sets that preference to the
-        product it already has a pyramid for.  Using the filtered list here is
-        how a machine holding both ``ldem_64.tif`` and the USGS 118 m mosaic
-        ended up magnifying the *64 ppd* raster: it never saw the other one.
+        Map detail uses all detected products independently of the simulator's
+        close-up choice.
 
         The pyramid's own source is skipped -- the path exists to bypass the
         pyramid, and re-reading the same raster at half its resolution only
@@ -788,9 +784,9 @@ class LunarMapService:
         detail_source = self._detail_source_path()
         if detail_source is not None:
             detail_info = {"name": Path(detail_source).name}
-            for path, km in sources:
-                if Path(path).name == Path(detail_source).name:
-                    detail_info["km_per_px"] = float(km)
+            for item in sources:
+                if item["name"] == detail_info["name"]:
+                    detail_info["km_per_px"] = item["km_per_px"]
                     break
         return {
             "ok": True,
@@ -1124,7 +1120,8 @@ class LunarMapService:
         lat = _finite(query.get("lat"), 0.0)
         lon = _finite(query.get("lon"), 0.0)
         when = query.get("when") or None
-        observer = moonlib.Observer(lat=lat, lon=lon)
+        height_m = _finite(query.get("height_m"), 0.0)
+        observer = moonlib.Observer(lat=lat, lon=lon, height_km=height_m / 1000.0)
         state = moonlib.moon_state(observer=observer, when=when)
         lib = state.libration
         phase = state.phase
@@ -2533,6 +2530,9 @@ class Handler(BaseHTTPRequestHandler):
                     ".svg": "image/svg+xml",
                     ".png": "image/png",
                 }.get(Path(name).suffix.lower(), "application/octet-stream")
+                # Both local apps ship with web/static. Only share the UI assets.
+                if name in {"moon-ui.css", "tsukikage-logo.png"}:
+                    return self._file(MAP_STATIC.parent / "static" / name, kind)
                 return self._file(MAP_STATIC / name, kind)
             if path == "/api/map/health":
                 return self._json(200, self.service.health())
@@ -2729,6 +2729,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def build_server(host: str, port: int, terrain=None,
                  data_download=None) -> ThreadingHTTPServer:
+    # Initialise CSPICE before starting any request threads, also in map-only mode.
+    session = moonlib.init_kernels()
+    print(f"kernels ready ({len(session.loaded)} files, {session.mode})", flush=True)
     service = LunarMapService(terrain=terrain, data_download=data_download)
     print("opening terrain ...", flush=True)
     started = time.time()

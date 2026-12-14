@@ -21,9 +21,10 @@ const { createRunner, loadApp, readStatic, evalIn } = require('./harness');
 const html = readStatic('index.html');
 
 /* The names this harness drives, gathered out of app.js by the shared loader. */
-const EXPORTS = ['state', 'views', 'setZoom', 'setResultTab', 'setTrainTab',
+const EXPORTS = ['state', 'views', 'setZoom', 'panBy', 'setResultTab', 'setTrainTab',
   'setExperimentSort', 'stepObservationTime',
-  'saveDisk', 'selectFeature', 'refreshLabels', 'activeClasses', 'diskPixels',
+  'saveDisk', 'selectFeature', 'refreshLabels', 'activeClasses', 'diskPixels', 'viewFocusPayload',
+  'diskImagePoint', 'diskScreenCentre', 'diskSkyRoll',
   'processingPayload', 'drawPhaseStrip', 'phaseShape', 'orientation',
   'mirroredPlan', 'buildClassToggles', 'loadFeatureIndex', 'matchFeatures',
   'updateNoiseInfo', 'LIMITS', 'SETTING_FIELDS', 'afterSelectionChange',
@@ -207,11 +208,6 @@ function matches(element, selector) {
   // The two tab strips are looked up as `#strip .tab`.
   if (selector === '#train-tabs .tab') return String(element.id).startsWith('train-tab-');
   if (selector === '#proc-tabs .tab') return String(element.id).startsWith('proc-tab-');
-  if (selector === '#proc-image-tabs .tab') {
-    return String(element.id).startsWith('proc-image-tab-');
-  }
-  if (selector === '#result-tabs .tab') return String(element.id).startsWith('tab-');
-  if (selector === '#result-tabs .tab') return element.dataset && element.dataset.tab !== undefined;
   if (selector === '#train-tabs .tab') return element.dataset && element.dataset.train !== undefined;
   if (selector === '.splitter') return element.className === 'splitter';
   if (selector === 'button.reset') {
@@ -513,7 +509,8 @@ const FEATURES = [
 const CLAIR_EVENTS = [
   { kind: 'clair:aries_hoofprint', title: "Aries' Hoofprint（Black lips）",
     label: "0°·Aries' Hoofprint（Black lips）" },
-  { kind: 'clair:lunar_x_v', title: 'Lunar X/V', label: '358°·Lunar X/V' },
+  { kind: 'clair:lunar_x_v', title: 'Lunar X/V', label: '358°·Lunar X/V',
+    markers: [{lat: -25.21, lon: 1.04}, {lat: 8, lon: 2.3}], l_marker: {lat: -53.48, lon: 1.7} },
   { kind: 'clair:platos_hook', title: "Plato's Hook", label: "—·Plato's Hook" },
 ];
 const EPHEMERIS_OPTIONS = [
@@ -563,9 +560,12 @@ function respond(url, body) {
     return { events: CLAIR_EVENTS };
   }
   if (url === '/api/clair-obscur/editor') {
-    const rows = body.rows || [{ original: 'lunar_x_v', values: { 事件: 'Lunar X/V', 余经度: '358' } }];
+    const rows = body.rows || [
+      { original: 'lunar_x', values: { 事件: 'Lunar X', 参考余经度: '358', 标记符: '' } },
+      { original: 'hayn_belkovich_shadow', values: { 事件: "Hayn-'Belkovich shadow", 参考余经度: '69', 标记符: ' ? ' } },
+    ];
     return {
-      columns: ['事件', '余经度'], revision: 'test-catalogue', rows,
+      columns: ['事件', '参考余经度', '标记符'], revision: 'test-catalogue', rows,
       ...(body.action ? { catalogue: { events: CLAIR_EVENTS } } : {}),
     };
   }
@@ -973,6 +973,7 @@ function respond(url, body) {
                        lat_deg: Number((body.selection || {}).lat ?? 0),
                        span_km: 200,
                        rotation_deg: Number((body.selection || {}).rotation_deg ?? 0),
+                       raw_mirror: body.mirror || 'none',
                        sub_observer_lon_deg: -4.738,
                        sub_observer_lat_deg: 1.377,
                        observer_distance_km: 384400,
@@ -1816,11 +1817,23 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   await new Promise((resolve) => setTimeout(resolve, 200));
   check('the normals-only mode reaches the render',
     fetchCalls.filter((c) => c.url === '/api/disk').pop().body.terrain_denoise === 3);
+  const eclipseToggle = document.getElementById('eclipse-toggle');
+  check('the eclipse switch starts on and uses Umbrelume',
+    eclipseToggle.getAttribute('aria-pressed') === 'true' && T.animationRequest().eclipse_model === 'umbrelume');
+  fire('eclipse-toggle', 'click');
+  check('off selects the simple overlay and persists independently of the HDR grade',
+    T.animationRequest().eclipse_model === 'simple' && T.collectSettings()['eclipse-toggle'] === false
+    && document.getElementById('eclipse-spectral-options').disabled);
+  T.applySettings({ 'eclipse-model': 'classic' });
+  check('a legacy classic selection migrates to the enabled simulation',
+    T.animationRequest().eclipse_model === 'umbrelume');
   const eclipsePhoto = document.getElementById('eclipse-photo-hdr');
   const photoStrength = document.getElementById('eclipse-photo-strength');
   check('the eclipse photographic profile is off by default',
     !eclipsePhoto.checked && photoStrength.disabled && photoStrength.value === '100');
-  T.applySettings({ 'eclipse-photo-hdr': true, 'eclipse-photo-strength': '42' });
+  T.applySettings({ 'eclipse-photo-hdr': true, 'eclipse-photo-strength': '42',
+    'eclipse-toggle': true, 'eclipse-aerosol': 'opac-ft',
+    'eclipse-ozone': '340', 'eclipse-aod': '0.022', 'eclipse-rh': '71', 'eclipse-ev': '10.2' });
   check('loading a profile enables the slider and updates its percentage',
     !photoStrength.disabled
     && document.getElementById('eclipse-photo-strength-out').textContent === '42%');
@@ -1831,10 +1844,23 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('the eclipse profile and strength travel with stills and animations',
     photoDisk.eclipse_photo_hdr === true && photoDisk.eclipse_photo_strength === 0.42
     && photoAnimation.eclipse_photo_hdr === true && photoAnimation.eclipse_photo_strength === 0.42);
+  check('changed atmospheric and exposure values are shared by the disk and animation',
+    [photoDisk, photoAnimation].every(request => request.eclipse_model === 'umbrelume'
+      && request.eclipse_aerosol === 'opac-ft' && request.eclipse_ozone_du === 340
+      && request.eclipse_aod550 === 0.022 && request.eclipse_rh === 0.71 && request.eclipse_ev === 10.2));
+  T.applySettings({ 'eclipse-aerosol': 'calibrated:hst2019' });
+  check('retired event fits load with a visible two-layer OPAC selection',
+    document.getElementById('eclipse-aerosol').value === 'opac' && !document.getElementById('eclipse-aod').disabled);
+  T.applySettings({ 'eclipse-aerosol': 'none' });
+  check('fixed aerosol presets disable AOD and humidity while leaving ozone adjustable',
+    document.getElementById('eclipse-aod').disabled && document.getElementById('eclipse-rh').disabled
+    && !document.getElementById('eclipse-ozone').disabled);
   T.applySettings({ 'eclipse-photo-hdr': true });
   check('a profile saved before the strength slider uses the default strength',
     photoStrength.value === '100');
-  T.applySettings({ 'eclipse-photo-hdr': false, 'eclipse-photo-strength': '100' });
+  T.applySettings({ 'eclipse-photo-hdr': false, 'eclipse-photo-strength': '100',
+    'eclipse-aerosol': 'opac', 'eclipse-ozone': '300', 'eclipse-aod': '0.013',
+    'eclipse-rh': '50', 'eclipse-ev': '9.5' });
   set('terrain-denoise', '0');
   fire('terrain-denoise', 'change');
   fire('refresh', 'click');
@@ -1969,6 +1995,78 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   fire('disk-mirror-v', 'click');
   check('a second press returns the full disk to normal',
     T.state.diskMirror === 'none');
+  await tick();
+  {
+    const original = T.state.diskRenderRequest;
+    const disk = T.views.disk;
+    const {zoom, panX} = disk;
+    disk.zoom = 3;
+    disk.panX = 165;
+    const before = T.viewFocusPayload();
+    T.state.diskRenderRequest = {...original, mirror: 'horizontal'};
+    const mirrored = T.viewFocusPayload();
+    T.state.diskRenderRequest = original;
+    const restored = T.viewFocusPayload();
+    check('the mirror picks labels for the terrain now in the viewport',
+      before && mirrored && Math.abs(before.lon - mirrored.lon) > 5
+      && restored.lon === before.lon);
+    Object.assign(disk, {zoom, panX});
+  }
+  {
+    const geometry = T.state.geometry;
+    const image = T.state.diskImage;
+    T.state.geometry = {...geometry, sky_rotation_deg: 60};
+    T.drawDisk();
+    const centre = T.diskScreenCentre();
+    const before = T.diskImagePoint(centre.x + 36, centre.y);
+    const renderCount = diskRequests().length;
+    sandbox.requestAnimationFrame = fn => setTimeout(fn, 0);
+    evalIn(sandbox, `globalThis.skyAngleFunctions = {prepareRealSky, paintRealSky};
+      prepareRealSky = async () => ({
+        settings: realSkySettings(),
+        moon: {roll: 60, moonElevation: 25, moonAzimuth: 180, angularDiameter: .5135, radiusFraction: .47},
+      });
+      paintRealSky = () => {};`);
+    fire('disk-sky-angle', 'click');
+    await tick();
+    check('sky preview suspends sky export', document.getElementById('disk-save-sky').disabled
+      && !evalIn(sandbox, 'diskSaveSkyWanted()'));
+    const roll = T.diskSkyRoll();
+    const upright = evalIn(sandbox, `(() => {
+      const axes = viewCaptionAxes('disk');
+      const p = axes.frame(39, 0), sideways = axes.frame(0, 25);
+      const inside = point => captionContains(point, {x: -40, y: -6}, 80, 12, 0, axes);
+      const ctx = document.getElementById('labels-disk').getContext('2d');
+      const item = {label: '月海', labelled: true, label_x: 10, label_y: 20, label_w: 80, label_h: 12};
+      const from = ctx.drawn.transforms.length;
+      paintLabels(ctx, {items: [item]}, {captionAxes: axes});
+      return inside(p) && !inside(sideways) && ctx.drawn.transforms.slice(from)
+        .some(t => t[0] === 'rotate' && Math.abs(t[1] + diskSkyRoll()) < 1e-9);
+    })()`);
+    check('real sky keeps names and hit boxes level at 60 degrees', upright);
+    check('upright sky names separate without moving the anchor points or stored plan',
+      evalIn(sandbox, `(() => {
+        const axes = skyCaptionAxes({moon: {roll: 90}});
+        const item = {labelled: true, x: 1, y: 2, label_x: 0, label_y: 10, label_w: 80, label_h: 12};
+        const plan = {items: [item, {...item, y: 22, label_y: 30}]};
+        const moved = skyCaptionPlan(plan, axes).items[1];
+        return moved.leader && moved.x === 1 && moved.y === 22 && Math.abs(moved.label_x) >= 12
+          && plan.items[1].label_x === 0;
+      })()`));
+    const after = T.diskImagePoint(centre.x + 36 * Math.cos(roll), centre.y + 36 * Math.sin(roll));
+    check('sky angle rotates the displayed disk and its pointer without a render request',
+      document.getElementById('disk-sky-angle').getAttribute('aria-pressed') === 'true'
+      && T.state.diskImage === image && diskRequests().length === renderCount
+      && Math.abs(roll - Math.PI / 3) < 1e-10
+      && Math.hypot(after.x - before.x, after.y - before.y) < 1e-7);
+    fire('disk-sky-angle', 'click');
+    check('closing sky preview restores sky export', !document.getElementById('disk-save-sky').disabled);
+    evalIn(sandbox, `({prepareRealSky, paintRealSky} = skyAngleFunctions);
+      delete globalThis.skyAngleFunctions;`);
+    delete sandbox.requestAnimationFrame;
+    T.state.geometry = geometry;
+    T.drawDisk();
+  }
 
   console.log('');
   console.log('the full disk save');
@@ -1982,6 +2080,31 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('the smaller disk is saved from the displayed bitmap without a render',
     diskRequests().length === before && exportRequest.body.base === T.state.downloads.disk
     && exportRequest.body.large_export.width === 480);
+  {
+    const skySave = document.getElementById('disk-save-sky');
+    check('sky export defaults on', skySave.checked);
+    skySave.disabled = false;
+    evalIn(sandbox, `globalThis.oldSaveDiskSky = saveDiskSky;
+      globalThis.skySaveCount = 0; saveDiskSky = () => { globalThis.skySaveCount++; };`);
+    try {
+      const previousSaves = saves().length;
+      set('disk-save-sky', true);
+      fire('disk-save-sky', 'change');
+      await T.saveDisk();
+      check('the save switch exports the sky without requiring the preview switch',
+        !T.state.diskSkyView && sandbox.skySaveCount === 1 && saves().length === previousSaves
+        && document.getElementById('disk-background').disabled);
+      set('disk-save-sky', false);
+      fire('disk-save-sky', 'change');
+      await T.saveDisk();
+      check('turning off sky export restores the ordinary disk export',
+        sandbox.skySaveCount === 1 && saves().length === previousSaves + 1);
+    } finally {
+      skySave.disabled = true;
+      evalIn(sandbox, `saveDiskSky = oldSaveDiskSky;
+        delete globalThis.oldSaveDiskSky; delete globalThis.skySaveCount;`);
+    }
+  }
   set('disk-preset', 'native');
   fire('disk-preset', 'change');
   document.getElementById('disk-angular-scale').setAttribute('aria-pressed', 'true');
@@ -2386,6 +2509,9 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('typing a centre opens a box of the default size',
     radiusBefore > 0 && radiusBefore < 0.5, radiusBefore);
   set('feature-search', '雨海');
+  const beforeComposition = T.state.selection;
+  fire('feature-search', 'keydown', {key: 'Enter', isComposing: true});
+  check('confirming an IME candidate does not move the selection', T.state.selection === beforeComposition);
   fire('feature-search', 'change');
   await tick();
   check('picking a landform moves the selection box to it',
@@ -3017,7 +3143,7 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       order.join(','));
     check('and the menu starts on its placeholder below the label',
       select.value === '' && select.options[0].textContent === '—'
-      && /Clair-Obscur Effects/.test(html));
+      && /Clair-Obscur Events<\/label>/.test(html));
     set('event-clair', 'clair:platos_hook');
     fire('event-clair', 'change');
     check('picking an effect selects it like a pill',
@@ -3050,21 +3176,34 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     check('today recommends named events without using the range fields',
       request.body.kind === 'today' && !('start' in request.body)
       && document.getElementById('events-start').disabled
-      && document.getElementById('event-count').textContent.includes('2026-05-25')
+      && document.getElementById('event-count').textContent === '1 条'
       && T.state.eventTable[0]?.label === 'Cheshire Moon');
     const targets = document.getElementById('event-list').children;
     check('today shows only the recommended events in both lists',
       targets.length === 1 && targets[0].children[1].textContent === 'Cheshire Moon'
       && document.getElementById('event-window-rows').children.length === 1
       && T.state.eventTable.length === 1);
+    check('the forecast list and table show seconds',
+      /\d{2}:\d{2}:\d{2}$/.test(targets[0].children[0].textContent)
+      && /^\d{2}:\d{2}:\d{2}$/.test(document.getElementById('event-window-rows').children[0].children[1].textContent));
     fire('event-kind-full_moon', 'change');
     await tick();
+    const editorPane = document.getElementById('clair-editor-body');
+    const editorScroll = document.getElementById('clair-editor-scroll-x');
+    editorPane.clientWidth = 600;
+    editorPane.scrollWidth = 1700;
     fire('clair-editor-open', 'click');
     await tick();
     check('Clair-Obscur opens its own editable table',
       !document.getElementById('clair-editor-backdrop').hidden
       && document.getElementById('clair-editor-rows').children.length === 1
       && document.getElementById('clair-editor-save').disabled);
+    check('the editor hides flagged rows and the flag column',
+      document.getElementById('clair-editor-head').children.length === 3
+      && document.getElementById('clair-editor-status').textContent === '1 条事件');
+    editorScroll.fire('keydown', {key: 'End', preventDefault() {}});
+    check('a wide Clair-Obscur editor has a keyboard-accessible horizontal scrollbar',
+      !editorScroll.hidden && editorScroll.getAttribute('aria-valuemax') === '1100' && editorPane.scrollLeft === 1100);
     fire('clair-editor-add', 'click');
     check('a custom event is added at the bottom and enables saving',
       document.getElementById('clair-editor-rows').children.length === 2
@@ -3072,9 +3211,11 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     fire('clair-editor-save', 'click');
     await tick();
     const save = fetchCalls.filter((call) => call.url === '/api/clair-obscur/editor').at(-1);
-    check('saving sends the catalogue revision and preserves the native event identity',
+    check('saving preserves the catalogue revision and the hidden flagged event',
       save.body.action === 'save' && save.body.revision === 'test-catalogue'
-      && save.body.rows[0].original === 'lunar_x_v' && save.body.rows[1].original === '');
+      && save.body.rows[0].original === 'lunar_x'
+      && save.body.rows[1].original === 'hayn_belkovich_shadow' && save.body.rows[1].values['标记符'] === ' ? '
+      && save.body.rows[2].original === '');
     fire('clair-editor-close', 'click');
   }
   check('the old separate min/high/low moons are gone from the pills',
@@ -3111,14 +3252,14 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       && T.eventCellText({ metrics: { moon_equator_horizon_angle_deg: 80.9 } },
         'equator', 8) === '80.9°');
   }
-  /* 极低照明度: same range boxes, a different report -- sessions ranked by how
+  /* 极低照明率: same range boxes, a different report -- sessions ranked by how
      thin they are, not instants ranked by date. */
   {
     const callsBefore = fetchCalls.filter((c) => c.url === '/api/crescents').length;
     fire('event-kind-crescent', 'change');
     await new Promise((resolve) => setTimeout(resolve, 80));
     const call = fetchCalls.filter((c) => c.url === '/api/crescents').pop();
-    check('极低照明度 asks the crescent endpoint',
+    check('极低照明率 asks the crescent endpoint',
       fetchCalls.filter((c) => c.url === '/api/crescents').length === callsBefore + 1 &&
       !!call && !!call.body.start && !!call.body.end && call.body.limit === 50,
       call ? JSON.stringify({ start: call.body.start, limit: call.body.limit }) : 'no call');
@@ -3138,7 +3279,7 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       && rows[1].dataset.night === 'waning',
       rows.map((row) => cell(row, 0)).join(' | '));
     check('with the best instant and the recommended range',
-      /最佳 18:04/.test(cell(rows[0], 3)) && /推荐 18:04–18:14/.test(cell(rows[0], 3)),
+      /最佳 18:04:\d{2}/.test(cell(rows[0], 3)) && /推荐 18:04:\d{2}–18:14:\d{2}/.test(cell(rows[0], 3)),
       cell(rows[0], 3));
     check('and the geometry the choice was made on',
       /距角 4\.3°/.test(cell(rows[0], 2)) && /高度 3\.3°/.test(cell(rows[0], 2)),
@@ -3373,6 +3514,25 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   console.log('');
   console.log('the event table window and its CSV');
   {
+    const markers = [{lat: -25.21, lon: 1.04}, {lat: 8, lon: 2.3}, {lat: -53.48, lon: 1.7}];
+    const compound = T.eventRowFromForecast({
+      kind: 'clair:lunar_x_v', label: 'Lunar X/V/L', when_utc: '2026-02-24T08:00:00Z',
+      metrics: {markers, anchor: {lat: -25, lon: 1.8}},
+    });
+    const previousRows = T.state.eventTable;
+    const refreshToggle = document.getElementById('auto-refresh');
+    const wasAuto = refreshToggle.checked;
+    refreshToggle.checked = false;
+    T.state.eventTable = T.eventsFromCsv(T.eventCsvText([compound]));
+    T.renderEventWindowRows();
+    document.getElementById('event-window-rows').children[0].fire('dblclick');
+    check('opening a grouped Clair-Obscur row marks all three points on the full disk',
+      T.state.temporaryMarksDiskOnly && JSON.stringify(T.state.temporaryMarks) === JSON.stringify(markers));
+    fire('temporary-clear', 'click');
+    check('clearing temporary marks removes the whole group', T.state.temporaryMarks.length === 0);
+    T.state.eventTable = previousRows;
+    refreshToggle.checked = wasAuto;
+
     const eventTable = [
       T.eventRowFromForecast({
         kind: 'xvl', label: '月面 X / V（Blanchinus B）',
@@ -3402,9 +3562,9 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     check('the X/V row carries its own window columns',
       !!xvRow && xvRow.children[0].textContent === '2026-05-21'
       && xvRow.children[1].textContent.includes('X / V')
-      && xvRow.children[2].textContent === '2026-05-21 03:00'
-      && xvRow.children[3].textContent === '2026-05-21 03:00'
-      && xvRow.children[4].textContent.includes('2026-05-21')
+      && xvRow.children[2].textContent === '2026-05-21 03:00:00'
+      && xvRow.children[3].textContent === '2026-05-21 03:00:00'
+      && xvRow.children[4].textContent === '2026-05-21 06:16:00'
       && xvRow.children[5].textContent.includes('196 min')
       && xvRow.children[6].textContent.includes('31.5'),
       xvRow ? [...xvRow.children].map((cell) => cell.textContent).join(' | ') : 'no row');
@@ -3484,8 +3644,33 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       phaseCells[12] === '3.40 mag/″²' &&
       phaseCells[13] === '白昼' && phaseCells.length === 14,
       phaseCells.join(' | '));
+    const columns = document.getElementById('event-window-cols');
+    const labelWidth = () => parseInt(columns.children[2].style.width, 10);
+    const shortLabelWidth = labelWidth();
+    T.state.eventTable = [{...T.state.eventTable[0], label: 'A longer name for a full Moon event'}];
+    T.renderEventWindowRows();
+    check('event columns grow with their content and compact names stay narrow',
+      shortLabelWidth < 80 && labelWidth() > shortLabelWidth,
+      `${shortLabelWidth} → ${labelWidth()}`);
     T.state.eventTable = eventTable;
     T.renderEventWindowRows();
+
+    const scrollPane = document.getElementById('event-window-body');
+    const horizontal = document.getElementById('event-window-scroll-x');
+    scrollPane.clientWidth = 440;
+    scrollPane.scrollWidth = 986;
+    T.renderEventWindowRows();
+    horizontal.fire('keydown', {key: 'End', preventDefault() {}});
+    check('wide forecast tables have a horizontal scrollbar',
+      !horizontal.hidden && horizontal.getAttribute('aria-valuemax') === '546' && scrollPane.scrollLeft === 546);
+    scrollPane.scrollLeft = 20;
+    scrollPane.fire('scroll');
+    check('scrolling the forecast table updates the scrollbar', horizontal.getAttribute('aria-valuenow') === '20');
+    scrollPane.fire('wheel', {deltaX: 80, deltaY: 0, preventDefault() {}});
+    check('horizontal wheel gestures still move the forecast table', scrollPane.scrollLeft === 100);
+    scrollPane.scrollWidth = 440;
+    T.renderEventWindowRows();
+    check('the horizontal control is hidden when the columns fit', horizontal.hidden);
 
     fire('event-window-export', 'click');
     check('exporting reports the file',
@@ -3508,16 +3693,11 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('后期处理 is its own always-visible section now',
     !document.getElementById('proc-controls').hidden &&
     !document.getElementById('proc-panel').hidden);
-  fire('proc-image-tab-post', 'click');
-  check('the processing section has 成像模拟 and 后期处理 pages',
-    document.getElementById('proc-imaging').hidden === true &&
-    document.getElementById('proc-post').hidden === false &&
+  check('the processing menu shows both sections together',
+    !document.getElementById('proc-imaging').hidden &&
+    !document.getElementById('proc-post').hidden &&
     !document.getElementById('mirror-h').hidden &&
     !document.getElementById('refresh-image-proc').hidden);
-  fire('proc-image-tab-imaging', 'click');
-  check('and the imaging page comes back',
-    document.getElementById('proc-imaging').hidden === false &&
-    document.getElementById('proc-post').hidden === true);
   fire('diffraction-toggle', 'click');
   check('衍射环 itself opens the PSF parameters',
     document.getElementById('diffraction-toggle')
@@ -3860,7 +4040,6 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
      put back the page it belongs to: tuning the optics and tuning the finished
      photograph are separate jobs, and one wipes work the other did not ask to
      lose. */
-  fire('proc-image-tab-imaging', 'click');
   set('roughness', 30);
   set('seeing', 2.5);
   set('noise-poisson', 0.7);
@@ -3879,14 +4058,10 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     `${document.getElementById('noise-poisson').value} / ` +
     `${document.getElementById('contrast').value} / ` +
     `${document.getElementById('photometric-model').value}`);
-  check('and each processing page shows only its own 复位',
-    document.getElementById('proc-reset-imaging').hidden === false &&
-    document.getElementById('proc-reset-post').hidden === true);
+  check('both processing sections show their own reset',
+    !document.getElementById('proc-reset-imaging').hidden &&
+    !document.getElementById('proc-reset-post').hidden);
   set('seeing', 2.2);
-  fire('proc-image-tab-post', 'click');
-  check('the post page brings its own 复位',
-    document.getElementById('proc-reset-imaging').hidden === true &&
-    document.getElementById('proc-reset-post').hidden === false);
   fire('proc-reset-post', 'click');
   await new Promise((resolve) => setTimeout(resolve, 60));
   check('后期处理 resets its page and leaves 成像模拟 alone',
@@ -3897,7 +4072,6 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     `${document.getElementById('contrast').value} / ` +
     `${document.getElementById('seeing').value}`);
   set('seeing', 0.8);
-  fire('proc-image-tab-imaging', 'click');
   check('and every reset button is the word 复位, not a glyph',
     [...document.querySelectorAll('button.reset')].length >= 4 &&
     [...document.querySelectorAll('button.reset')]
@@ -4336,11 +4510,12 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       Math.abs(ellipse.data[index] - expected.x * n / T.diskGeom().cx / 2) < 2
       && Math.abs(ellipse.data[index + 1] - expected.y * n / T.diskGeom().cy / 2) < 2
       && ellipse.data[index + 3] === 255 && ellipse.data[3] === 0);
-    T.state.diskMirror = 'horizontal';
+    const previousRequest = T.state.diskRenderRequest;
+    T.state.diskRenderRequest = {...previousRequest, mirror: 'horizontal'};
     const mirrored = sample();
     check('the same corrected footprint samples the mirrored bitmap',
       Math.abs(ellipse.data[index] + mirrored.data[index] - (n - 1)) < 2);
-    T.state.diskMirror = 'none';
+    T.state.diskRenderRequest = previousRequest;
     set('mesh-ellipse', false);
     const rect = sample();
     const inset = 4 * (3 * rect.width + 3);
@@ -4392,12 +4567,15 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
                                  preventDefault() {} });
     const rawHud = document.getElementById('coord-hud-raw');
     const procHud = document.getElementById('coord-hud-proc');
+    const axes = hud => hud.children.filter(child => child.className === 'coord-axis')
+      .map(child => child.textContent);
+    const [latitude, longitude] = axes(rawHud);
     check('the close-up HUD reads the frame back to lon/lat',
-      rawHud.hidden === false && /经度 \d+\.\d+°[EW]/.test(rawHud.textContent) &&
-      /纬度 \d+\.\d+°[NS]/.test(rawHud.textContent),
-      rawHud.textContent);
+      rawHud.hidden === false && /经度 \d+\.\d+°[EW]/.test(longitude) &&
+      /纬度 \d+\.\d+°[NS]/.test(latitude),
+      axes(rawHud).join(' / '));
     check('and the other tab already carries the same readout',
-      procHud.textContent === rawHud.textContent, procHud.textContent);
+      axes(procHud).join() === axes(rawHud).join(), axes(procHud).join(' / '));
   }
   /* Ctrl+click anchors: a red caption, a number, and one clear button. */
   {
@@ -4533,6 +4711,31 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
     Math.abs(wide.width / wide.height - 1 / 0.4) < 0.05 && wide.height <= 100,
     `${wide.width}×${wide.height}`);
   T.state.selection = { ...T.state.selection, aspect };
+  {
+    const saved = {selection: T.state.selection, diskImage: T.state.diskImage};
+    const correctedBefore = document.getElementById('mesh-corrected').checked;
+    set('mesh-corrected', true);
+    fire('live-plus', 'click');
+    T.state.selection = {...saved.selection, rotationDeg: 43, aspect: 0.4, radiusFraction: 0.7};
+    set('mesh-corrected', false);
+    fire('mesh-corrected', 'change');
+    T.state.diskImage = {naturalWidth: 12000, naturalHeight: 12000};
+    const fitted = T.magnifierView(105, 65);
+    const ctx = magnifyCanvas._ctx;
+    const clip = ctx.clip;
+    const beforeClip = ctx.drawn.transforms.length;
+    ctx.clip = () => ctx.drawn.transforms.push(['clip']);
+    T.drawMagnifier();
+    ctx.clip = clip;
+    const steps = ctx.drawn.transforms.slice(beforeClip).map(t => t[0]);
+    check('the sensor clip stays fixed while the source rotates',
+      steps.includes('clip') && steps.indexOf('clip') < steps.indexOf('rotate'));
+    check('disabling correction fits a rotated selection even at high source resolution',
+      document.getElementById('live-zoom-value').textContent === '100%'
+      && fitted.width <= 105 && fitted.height <= 65 && fitted.scale < 0.02);
+    Object.assign(T.state, saved);
+    set('mesh-corrected', correctedBefore);
+  }
   /* 椭圆选框 masks the high-resolution render on the server; the live window
      has to show the same field, or it previews a picture the export will not
      produce. */
@@ -4580,6 +4783,7 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
 
   console.log('');
   console.log('orientation and noise go through /api/process');
+  T.setResultTab('proc');
   T.state.renderId = '7';
   T.state.resultImage = new FakeImage();
   set('image-rotation', 30);
@@ -4605,7 +4809,6 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
      fields are what it has to move, because they are what the next request is
      built from.  It is the post page's button, so switch there first: the
      成像模拟 page shows its own 复位 instead. */
-  fire('proc-image-tab-post', 'click');
   set('image-rotation', 42);
   fire('image-rotation', 'input');
   fire('proc-reset-post', 'click');
@@ -4721,6 +4924,27 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       && parseFloat(rawCanvas.style.width) > fitW * 2.5,
       `${rawCanvas.style.transform} / ${rawCanvas.style.width} / fit ${fitW}`);
   }
+  {
+    const procBody = T.views.proc.body;
+    const measureProc = procBody.getBoundingClientRect;
+    procBody.getBoundingClientRect = function () {
+      return this.hidden ? {width: 0, height: 0} : measureProc.call(this);
+    };
+    const centre = name => {
+      const {canvas, body} = T.views[name];
+      return (body.getBoundingClientRect().width / 2 - parseFloat(canvas.style.left))
+        / parseFloat(canvas.style.width);
+    };
+    T.panBy('raw', 160, 0);
+    const panned = centre('raw');
+    T.setZoom('raw', 1.2);
+    T.setResultTab('proc');
+    check('a panned close-up keeps its centre when zooming out and showing the other pane',
+      panned < 0.3 && Math.abs(centre('proc') - panned) < 1e-8);
+    T.setResultTab('raw');
+    check('switching back still shows the same centre', Math.abs(centre('raw') - panned) < 1e-8);
+    procBody.getBoundingClientRect = measureProc;
+  }
   T.setZoom('proc', 1);
   check('and the other way round',
     T.views.raw.zoom === 1 && T.views.proc.zoom === 1);
@@ -4742,6 +4966,31 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('the close-ups still stop at the fit scale',
     T.views.raw.zoom === 1, String(T.views.raw.zoom));
   T.setZoom('raw', 1);
+
+  {
+    const toggle = document.getElementById('result-show-processed');
+    check('the result title is the image switch',
+      /id="result-title">高分辨率模拟<\/span>/.test(html) && !html.includes('id="result-tabs"'));
+    fire('result-show-processed', 'click');
+    check('title identifies the processed image', document.getElementById('result-title').textContent === '后期处理图像');
+    check('the switch shows the processed image',
+      T.state.resultTab === 'proc' && toggle.getAttribute('aria-pressed') === 'true');
+    fire('result-show-processed', 'click');
+    const source = T.state.regionRequest;
+    const processedImage = T.state.resultImage;
+    const processCount = fetchCalls.filter(call => call.url === '/api/process').length;
+    for (const [button, mode] of [['mirror-h', 'horizontal'], ['mirror-v', 'vertical'], ['mirror-v', 'none']]) {
+      fire(button, 'click');
+      await new Promise(resolve => setTimeout(resolve, 45));
+      const replay = fetchCalls.filter(call => call.url === '/api/region').at(-1).body;
+      check(`raw mirror ${mode} re-renders the adopted exposure`,
+        replay.raw_only && replay.mirror === mode && T.state.regionInfo.raw_mirror === mode
+        && ['when', 'selection', 'output'].every(key => JSON.stringify(replay[key]) === JSON.stringify(source[key])));
+    }
+    check('the raw mirror leaves the displayed processed image in place',
+      T.state.resultImage === processedImage
+      && fetchCalls.filter(call => call.url === '/api/process').length === processCount);
+  }
 
   console.log('');
   console.log('the mini phase');
@@ -6283,6 +6532,69 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
         !exportTexts.includes('天空位置示意图')
         && !exportTexts.some((text) => /实线 月亮/.test(text)),
         JSON.stringify(exportTexts.slice(-6)));
+    }
+
+    {
+      const prepares = [];
+      const rays = [];
+      sandbox.skySimulationStub = {
+        prepare(request) {
+          return new Promise(resolve => prepares.push({request, resolve}));
+        },
+        paint(context, rectangle, scene, camera) {
+          rays.push({context, rectangle, scene, camera});
+        },
+      };
+      evalIn(sandbox, `globalThis.oldSkyFunctions = {prepareRealSky, paintRealSky};
+        prepareRealSky = skySimulationStub.prepare; paintRealSky = skySimulationStub.paint;`);
+      try {
+        set('sky-real', true);
+        fire('sky-real', 'change');
+        check('the real sky uses the time and observer that produced the tracks',
+          prepares[0]?.request.when.at === T.state.sky.when_utc
+          && prepares[0]?.request.when.observer.lat === Number(document.getElementById('lat').value)
+          && document.getElementById('sky-save').disabled === true);
+        set('real-sky-aod', 0.08);
+        document.dispatchEvent({ type: 'real-sky-settings' });
+        prepares[0].resolve({ kind: 'old scene' });
+        await tick();
+        check('changing the atmosphere cannot paint an older request',
+          prepares[0].request.signal.aborted && rays.length === 0);
+        const scene = { kind: 'current scene' };
+        prepares[1].resolve(scene);
+        await tick();
+        check('the chart renders the new scene with its azimuth and elevation limits',
+          rays[0]?.scene === scene && rays[0]?.camera.type === 'equirectangular'
+          && rays[0]?.camera.azMin === T.state.skyView.azMin
+          && document.getElementById('sky-save').disabled === false);
+
+        const preview = rays.at(-1);
+        const titleBoxes = T.state.skyTitleBoxes;
+        const textBoxes = T.state.skyTextBoxes;
+        set('sky-unannotated', true);
+        fire('sky-unannotated', 'change');
+        check('unannotated is a save option and leaves the window annotations intact',
+          rays.at(-1) === preview && T.state.skyTitleBoxes === titleBoxes && T.state.skyTextBoxes === textBoxes);
+        const beforeCleanSave = created.length;
+        fire('sky-save', 'click');
+        const cleanCanvas = created.slice(beforeCleanSave).find(el => el.tagName === 'CANVAS');
+        const cleanExport = rays.find(ray => ray.context.canvas === cleanCanvas);
+        check('the unannotated PNG uses the displayed sky scene with no chart marks or margins',
+          !!cleanExport && !!preview && cleanExport.scene === preview.scene
+          && JSON.stringify(cleanExport.camera) === JSON.stringify(preview.camera)
+          && cleanExport.rectangle.x < 1e-6 && cleanExport.rectangle.y < 1e-6
+          && cleanExport.context.drawn.texts.length === 0 && cleanExport.context.drawn.paths === 0
+          && Math.abs(cleanCanvas.width / cleanCanvas.height
+            - preview.rectangle.w / preview.rectangle.h) < 0.005
+          && T.state.skyTitleBoxes === titleBoxes && T.state.skyTextBoxes === textBoxes);
+      } finally {
+        set('real-sky-aod', 0.05);
+        set('sky-unannotated', false);
+        set('sky-real', false);
+        fire('sky-real', 'change');
+        evalIn(sandbox, `({prepareRealSky, paintRealSky} = oldSkyFunctions);
+          delete globalThis.oldSkyFunctions; delete globalThis.skySimulationStub;`);
+      }
     }
 
     fire('sky-close', 'click');

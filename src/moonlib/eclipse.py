@@ -199,6 +199,30 @@ class LunarEclipse:
         return payload
 
     # -- the local illumination a renderer needs -----------------------
+    def diagram(self, points: np.ndarray, pixel_km: float) -> np.ndarray:
+        """Image-only shadow opacity, umbral outline and penumbral outline.
+
+        Project visible terrain samples onto the Earth-facing lunar plane.
+        Use the same angular radii and separation as the event readout. This
+        schematic has no spectral or refracted light and never meters the image.
+        """
+        earth = np.asarray(self.earth_position_km) / self.earth_distance_km
+        sun = np.asarray(self.sun_position_km) / self.sun_distance_km
+        offset = np.dot(sun, earth) * earth - sun
+        scale = self.moon_radius_km / self.moon_radius_deg
+        centre = offset * (self.separation_deg * scale / max(np.linalg.norm(offset), 1e-15))
+        delta = points - centre
+        radius = np.linalg.norm(delta - np.einsum("ij,j->i", delta, earth)[:, None] * earth, axis=1)
+        inner = self.umbra_radius_deg * scale
+        outer = self.penumbra_radius_deg * scale
+        # Smooth penumbral transition and a readable dark umbra, even in
+        # totality. Outline widths in output pixels are independent of AA.
+        t = np.clip((outer - radius) / (outer - inner), 0.0, 1.0)
+        dim = 0.84 * t * t * (3.0 - 2.0 * t)
+        rim = np.clip(1.15 - np.abs(radius - inner) / pixel_km, 0.0, 1.0)
+        fringe = np.clip(1.15 - np.abs(radius - outer) / pixel_km, 0.0, 1.0)
+        return np.rint(255 * np.column_stack((dim, rim, fringe))).astype(np.uint8)
+
     def surface_light(self, points: np.ndarray) -> Dict[str, np.ndarray]:
         """Illumination at ``(n, 3)`` surface points in ``MOON_ME``, in km.
 

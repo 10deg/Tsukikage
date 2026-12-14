@@ -49,13 +49,9 @@ out/
 *.png
 *.pdf
 
-# ---- README illustrations --------------------------------------------------
-# The `*.png` rule above is for what running the thing produces -- renders,
-# screenshots, sample output.  An image the README itself shows is repository
-# content, not an artefact, so this one directory is let through.
-!assets/*.png
+# Only the product icon is part of the web interface.
+/assets/
 !/web/static/tsukikage-logo.png
-!web/static/tsukikage-logo.png
 
 # ---- not shipped -----------------------------------------------------------
 # Design notes: the repository is the code, the docs are the working record.
@@ -123,7 +119,21 @@ AGENTS.md
 !/tools/fetch_lola_128.py
 !/tools/fetch_sldem_512.py
 
-# Locally saved page settings and scratch configs.
-/web/settings/*.conf
+# Local profiles, custom events and photo locations.
+/*.conf
+/web/settings/*
+!/web/settings/README.md
 !/web/settings/default.conf
-/gs.conf
+/web/map_photos_dir.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local workspace, development builds and release drafts.
+/.codex/
+/.worktreeinclude
+/packaging/android*/
+/release-notes.md

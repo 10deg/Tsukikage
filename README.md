@@ -1,52 +1,38 @@
 # Tsukikage
 
-基于**本地离线计算内核**的月亮观测信息计算、月面光照模拟与月面地图服务工具。
+Tsukikage 在本机计算月球观测信息、模拟月面光照，并提供交互式月面地图。
 
-## 当前版本：
+光照模拟 1.8.1\
+月面地图 1.3.1
 
-光照模拟 1.8.0\
-月面地图 1.3.0
+[下载 Windows x64 版](https://github.com/10deg/tsukikage/releases/latest) · [准备高程数据](#模拟月面需要的高程数据) · [Windows 使用说明](service/WINDOWS-README.txt)
 
----
+## 1.8.1 / 1.3.1 更新
 
-## 1.8.0 / 1.3.0 更新
+- **界面与操作**　光照模拟和月面地图恢复黑色背景，统一工具栏、浮动窗口和参数面板的样式。地图导出的 PNG 也使用纯黑背景。
+- **月食与天空**　月食模拟采用 Umbrelume 光谱模型，可调节大气条件、曝光和 HDR 强度。真实天空模拟加入暮光、低空折射与月面消光，支持连同当前取景一起保存。
+- **Clair-Obscur Events**　内置月面光影事件由 43 条补全至 80 条。预报结合观测地点、月缘可见性和地形阴影，合并同一时段的 Lunar X 与 V，并在重合且可见时标出 L。
+- **月升、月落与中天**　默认按月面上缘、实时视直径和标准地平折射计算升落时刻。可改用月心、固定视直径或关闭折射，中天可选择过子午线或达到最高点。
+- **月面地图**　平移和缩放时优先加载当前视野的瓦片，取消过时请求。改进标注避让、比例尺和高程剖面的显示。
+- **地形加载**　启动时自动选择分辨率最高的有效全球 DEM，全月面和近景均可使用。保留手动选择，分块构建高程缓存，降低首次加载的内存占用。修复部分视场的特写精度低于全月面缓存的问题。
 
-- **界面与性能**　光照模拟和月面地图采用全新界面，调整了控件布局与操作流程。光照渲染、事件预报计算及地图操作更快。
-- **事件预报**　「当日推荐」按当前观测地点和日期列出可见事件。Clair-Obscur Effects 支持编辑内置事件和添加自定义事件。
-- **高分辨率与自定义光照**　安装高分辨率 DEM 后，可从全月面视图生成高分辨率图像。
-- **照片纹理与月面地图**　导入自摄月面照片和由 [MoonLabeler](https://github.com/Fluorine7/MoonLabeler) 导出的 v2 校准配置，可生成带照片纹理的 3D 地形模型并模拟拍摄时的光照。地图修复了部分线状地貌的错误轮廓。
+## 主要功能
 
----
+- **观测与预报**　基于 JPL DE440 或 DE441 星历，计算月球位置、月相、升落、天平动和观测事件。
+- **光照模拟**　使用 LOLA 或 SLDEM2015 高程数据和可选的 LROC 纹理，模拟全月面与局部地形的光影，生成图像、动画和三维模型。
+- **月面地图**　检索地貌、测量距离、查看高程剖面，并叠加经 [MoonLabeler](https://github.com/Fluorine7/MoonLabeler) 校准的月面照片。
 
-## 主要功能：
+## Windows 快速开始
 
-1. 基于 JPL DE440/DE441 星历，实现离线的月球位置、相位、升落、天平动与事件预报等观测信息计算。
-2. 可使用 NASA SVS 的 LOLA / KAGUYA SLDEM 等高程数据，结合 NASA LROC 的彩色纹理，模拟渲染从地球上看到的月面光影。
-3. 构建带有真实光照效果的高分辨率月面地图服务，支持月面地貌检索、个人月面摄影作品的叠加显示（该功能需结合经 [MoonLabeler](https://github.com/Fluorine7/MoonLabeler) 识别后的配置文件使用）。
+1. 解压完整的 ZIP，保留 `Tsukikage.exe` 和同级的 `kernels/` 目录。压缩包随附 7 个默认 SPICE 内核。
+2. 将一份全球高程文件（如 `ldem_64.tif`）放入 `kernels/`。需要彩色月面时再添加 `lroc_color.exr`。两者均可从 [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) 下载。
+3. 运行 `Tsukikage.exe`，按提示选择光照模拟、月面地图或同时启动。使用期间请保持控制台窗口打开。
 
-前两项可通过命令行实现绝大部分功能。
+没有 DEM 时可以单独启动月面地图，使用平坦底图或在地图中下载高程数据。首次加载高分辨率地形需要构建缓存，请预留时间和磁盘空间。
 
-这套代码目前对CPU、内存读取性能的要求较高，尤其是月面地图服务。也许哪天能重写底层做些优化。（画饼ing…）
+## 从源码安装
 
----
-
-## 界面
-
-### 光照模拟页面
-
-![Tsukikage 光照模拟](assets/screenshot1.png)
-
-### 月面地图页面
-
-![Tsukikage 月面地图的 3D 球面与地貌标注](assets/screenshot2.png)
-
-![Tsukikage 月面地图的高程叠加](assets/screenshot3.png)
-
----
-
-## 安装
-
-需要 Python 3.9+ 与 git
+需要 Python 3.9 或更高版本和 Git。以下命令在 macOS 或 Linux 终端中运行。
 
 ```bash
 git clone https://github.com/10deg/tsukikage.git Tsukikage
@@ -56,26 +42,15 @@ python3 -m venv .venv
 ./.venv/bin/python -m pip install -e ".[full]"
 ```
 
-`[full]` 会装上 numpy、spiceypy、timezonefinder 与 matplotlib。  
-后两个是可选的，极致节省代码体积时可考虑去除：
+`[full]` 包含 Pillow、timezonefinder 和 matplotlib。缺少 timezonefinder 时按经度推算时区，绘图功能需要 matplotlib。
 
-- 没有 timezonefinder 时按经度推算时区；
-- 没有 matplotlib 时绘图类功能不可用。
-
-### 验证安装成功：
+检查安装版本：
 
 ```bash
 ./.venv/bin/python -c "import moonlib; print(moonlib.__version__)"
 ```
 
-注：
-上面建了虚拟环境，所以下文一律用 `./.venv/bin/python`。  
-没有做可编辑安装时， `tools/` 与 `examples/` 下的脚本也会自己把 `src/` 加进 `sys.path`。
-
-## 运行前注意
-
-- 要实现**月面光照模拟**和**月面地图**功能，还需要[**下载两个数据文件**](#模拟月面需要的高程数据)，否则只能实现[最基础的计算功能](#主要功能)，月面地图服务则会用平坦高程启动，地貌、坐标、照片、蒙版和几何标注均可用，但底图没有地形起伏与反照率。
-- 要实现**高分辨率月面光照模拟**还需要额外下载[高分辨率的高程栅格数据](#模拟月面需要的高程数据)。
+网页服务与 Windows 版使用相同的[高程和颜色数据](#模拟月面需要的高程数据)。计算月相、升落和天平动只需仓库随附的 SPICE 内核。
 
 ## 简单运行
 
@@ -85,15 +60,13 @@ python3 -m venv .venv
 ./.venv/bin/python web/server.py --port 8765     # 打开 http://127.0.0.1:8765/
 ```
 
-第一次渲染时会自动把`kernels/`目录下的[栅格](#模拟月面需要的高程数据)烘焙成金字塔缓存
-
 **打开月面地图**：
 
 ```bash
 ./.venv/bin/python web/map_server.py --port 8766 # 打开 http://127.0.0.1:8766/
 ```
 
-## 命令行使用举例：
+## 命令行与 Python 示例
 
 ```bash
 ./.venv/bin/python -m moonlib info                          # 内核与历表覆盖范围
@@ -101,7 +74,7 @@ python3 -m venv .venv
 ./.venv/bin/python -m moonlib sunpoint --moon-lon 0 --moon-lat 0 --lat 30 --lon 120 --at 2026-05-25T15:30:00 --language zh
 ```
 
-Python中import使用：
+在 Python 中生成观测报告：
 
 ```python
 import moonlib
@@ -111,21 +84,9 @@ report = moonlib.moon_report(site, "2026-05-25T15:30:00")
 print(moonlib.reporting.format_moon_report(report))
 ```
 
-输出：
+报告包含月相、照明率、月龄、月面地球直下点，以及观测地的月升、中天和月落时刻。
 
-```
-  月相 / Phase            : 盈凸月 / Waxing Gibbous
-  照明率(地心) / Illum (geo) : 72.0381 %
-  月龄 / Moon age         : 8.811 d   (视觉月龄 / visual 9.481 d)
-  月面地球直下点 / Sub-Earth point: lon +6.5246°  lat +2.9005°
-  月出 / Moonrise         : 2026-05-25 13:33:05 (UTC+08:00)   az 90.31°
-  中天 / Transit          : 2026-05-25 19:36:47 (UTC+08:00)   el +58.26°
-  月落 / Moonset          : 2026-05-26 01:38:07 (UTC+08:00)   az 266.24°
-  下次月出/月落 / Next rise / set: 14:29:30 / 01:38:07
-  中天上边缘高度 / Upper limb at transit: +58.515°
-```
-
-## 本地服务方式：
+## 同时启动两个服务
 
 ```bash
 ./.venv/bin/python -m pip install -e ".[service]"
@@ -135,44 +96,26 @@ print(moonlib.reporting.format_moon_report(report))
 地图服务与网页客户端共用本地的内核、地貌库和高程数据，但分别监听端口，可以同时打开。
 启动后会在本机 `127.0.0.1` 上开一个或多个 HTTP 服务，并打开系统默认浏览器。
 
-## 运行所需的最少文件
+## 仓库目录
 
 | 路径 | 功能 |
 |---|---|
 | `src/moonlib/` | 库本身 |
 | `pyproject.toml` | 安装、依赖声明、`moon` 命令行入口 |
 | `kernels/` 的 7 个默认内核 | 位置、月相、升落、事件、可见性、天平动；约 51 MB，打包时作为 exe 同目录附件 |
-| `web/` | 非运行必需，网页客户端与月面地图服务 |
-| `service/`、`packaging/` | 非运行必需，浏览器服务版与打包 |
-| `tools/` | 非运行必需 |
-| `examples/` | 非运行必需 |
-| `assets/` | 非运行必需 |
-
----
-
-除此之外，`kernels/`中还需要两个[基本数据文件](#满足最低限度使用的一套数据是) 方可实现完整功能，见下文。
+| `web/` | 光照模拟和月面地图的页面与 HTTP 服务 |
+| `service/`、`packaging/` | 本地启动器与 Windows 打包配置 |
+| `tools/` | 高程数据下载、拼接工具及其依赖 |
 
 ## 模拟月面需要的高程数据
 
-月面光照模拟所需的数据文件，以及长时段历表（DE441）体积较大，因此未上传。当前`kernels/`中仅包含月球计算内核所需的基本数据，**无法直接使用光照模拟功能**。需要**手动下载**必要的高程、色彩纹理数据等才能实现完整功能。
+### 基础数据
 
-### 满足最低限度使用的一套数据是
+光照模拟至少需要一份全球 DEM。只有高程时以灰度显示，添加颜色纹理后可呈现月面颜色。大体积栅格和 DE441 长时段历表需要另行下载。
 
-1 份转换为 `置换贴图（Displacement map）` 的DEM 数据文件 + 1 份 `颜色贴图（Color Map）` 文件
+在 [NASA SVS CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) 的 Displacement 栏选择 `ldem_64.tif`（约 1.06 GB），可在 Color 栏选择 `lroc_color.exr`（约 990 MB）。这套数据的赤道高程间距约 474 米，适合全月面预览。
 
-可在 [NASA SVS CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) 下载：
-选择`Color` 与 `Displacement`栏提供的文件，不同文件对应不同的分辨率。
-
-推荐使用「`ldem_64.tif` + `lroc_color.exr`」（约 1.06 GB + 990 MB），分辨率为 474 m/px，对应全月面像素变边长约 2300 px 。 此分辨率不足以用于高分辨率月面特写。
-
-第一次渲染时会自动把栅格烘焙成金字塔缓存（`ldem_64` + `lroc_color.exr` 换成 256 像素/度的全球高程约 3 GB）。
-
-颜色贴图中：
-
-- `lroc_color.exr`为线性，自带解码器，无需额外依赖即可使用。
-- `lroc_color_16bit_srgb.tif`则需要有 Pillow（`pip install -e '.[tiff]'`；装了matplotlib 就有），两条路径结果一致。
-
-软件会自动识别高程数据，也可手动指定：
+源码运行时，可以用环境变量指定栅格位置和缓存目录：
 
 ```bash
 export MOONLIB_KERNEL_DIR=/data/spice          # 内核目录
@@ -182,11 +125,9 @@ export MOONLIB_TERRAIN_DIR=/data/moon-rasters  # 或一个目录，两个文件�
 export MOONLIB_CACHE_DIR=/data/moon-cache      # 金字塔缓存写到哪（默认 <仓库>/.cache）
 ```
 
-### 要实现高分辨率光照模拟
+### 高分辨率地形
 
-NASA SVS CGI Moon Kit 提供的 **64 px/deg** 数据已不够用，需要下载更高分辨率的数据。
-
-可选的更高分辨率数据源有：
+拍摄月面特写时，可根据目标尺度与可用空间选择更精细的高程网格。
 
 | 产品 | 网格 | 分辨率/px | 体积 | 发布年份 | 说明 |
 |---|---|---|---|---|---|
@@ -195,11 +136,7 @@ NASA SVS CGI Moon Kit 提供的 **64 px/deg** 数据已不够用，需要下载�
 | `ldem_512.tif` | 512 ppd | **59.2 m** | 34 GB | 2017 | PDS LOLA GDR V3.0 拼接，原始数据分块来自 [PDS](https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/img/)，下文提供脚本自动下载与拼接 |
 | `SLDEM2015_512.tif` | 512 ppd | **59.2 m** | 34 GB | 2015 | ±60° 内由辉夜号（Kaguya） TC 立体填缝，极区用上面的 LOLA 512 数据补全，原始数据来自[LOLA PDS Data Node](https://imbrium.mit.edu/DATA/SLDEM2015/TILES/FLOAT_IMG/)，下文提供脚本自动下载与拼接 |
 
-更高分辨率的数据（1024 pdd），或全球覆盖不全，或来自于 512 ppd 数据的插值，且数据体积庞大（超过100 GB）故不再推荐使用。
-
----
-
-**256 px/deg** 数据可选择 [USGS](https://astrogeology.usgs.gov/search/map/moon_lro_lola_dem_118m) 的 LRO LOLA 全球高程数据 `Lunar_LRO_LOLA_Global_LDEM_118m_Mar2014.tif`， `tools/`目录中提供了一个下载脚本：
+**256 ppd**　运行以下命令下载 USGS 的 LOLA 全球高程数据。
 
 ```bash
 ./.venv/bin/python tools/fetch_lola_global.py
@@ -207,37 +144,32 @@ NASA SVS CGI Moon Kit 提供的 **64 px/deg** 数据已不够用，需要下载�
 
 ---
 
-更高分辨率的 **512 px/deg** 高程数据，可选择 USGS 的 LRO LOLA 全球高程数据 `ldem_512.tif`，该数据需要分块下载，`tools/`目录中提供了一个下载脚本实现自动下载与拼接转换。脚本会逐张下载 16 块瓦片、写进预分配的 `kernels/ldem_512.tif`、删掉瓦片，拼接完共约 34 GB。支持断点续传。
+**512 ppd · LOLA**　脚本依次下载 16 块瓦片，写入 `kernels/ldem_512.tif`，完成一块后删除对应的临时文件。最终文件约 34 GB，支持断点续传。
 
 ```bash
 ./.venv/bin/python tools/fetch_lola_512.py
 ```
 
-我更推荐使用 `SLDEM2015+LOLA`方案，在 ±60° 纬度内由辉夜号（Kaguya） TC 立体填缝，极区用上面的 LOLA 512 数据补全（SLDEM2015 没有 512 ppd 的极区产品）。脚本会逐张下载 32 块 ±60° 瓦片（约 45 GB），若从本地目录已有 `ldem_512.tif` ，则 ±60–90° 数据直接从中复制。若本地没有`ldem_512.tif`，则会额外下载依赖的 LOLA 数据再进行合成。支持断点续传。
+**512 ppd · SLDEM2015 + LOLA**　南北纬 60° 之间使用辉夜号地形相机的立体测量数据填补空隙，两极由 LOLA 补全。脚本下载 32 块瓦片（约 45 GB）。如果本地已有 `ldem_512.tif`，脚本会直接读取其中的极区数据，否则会补下载所需的 LOLA 数据。支持断点续传。
 
 ```bash
 ./.venv/bin/python tools/fetch_sldem_512.py
 ```
 
 
-如有临时需求，只想在某一处实现高分辨率模拟时，也可不下载整份产品。高级设置里的「区域高清补片」按**当前选框**可从在线产品匹配所需的高程数据（`POST /api/patch`，开启后台任务）。
+只需要一小片区域时，可以在「区域高清补片」中按当前选框下载高程数据。
 
 ---
 
-### 总结：
+### 高程数据源与缓存
 
-**推荐组合：`ldem_64.tif` + `lroc_color.exr` + `SLDEM2015_512.tif`。**  
-`ldem_64` 用于整月面金字塔，启动快、占用小；`SLDEM2015_512` 用于高分辨率光照模拟，是目前能获取的质量最好（除高纬度区域）的高程数据。色彩使用`lroc_color.exr`已足够，也可以考虑更好的`lroc_color_16bit_srgb.tif`.
+程序按栅格的实际像素宽度选择最高分辨率的有效全球 DEM，跳过未下载完成的文件。已有低分辨率缓存不会阻止新数据生效。光照模拟分别记住手选的近景数据源和全月面金字塔，文件移走后恢复自动选择。
 
----
+以 `SLDEM2015_512.tif` 为例，近景可直接读取约 59.2 米/像素的源数据。全月面默认在两个方向各缩小一半，缓存最细一级约 118.5 米/像素。首次构建约需 11 GB 额外磁盘空间，后续启动复用匹配的缓存。
 
-### 高程数据源与切换
+仅切换近景数据源不会重建全月面。需要指定全月面数据时，可选择已有金字塔，或用「重新构建金字塔」按所选数据源重新生成。手动重建成功后会清理旧金字塔。
 
-月面高程数据可以存放多份，程序会自动**实测像素宽度**，在网页面板的「模拟设置 → 高级设置 → 数据源」里列出识别到的全部产品。
-
-切换数据源不会重新烘焙本地整月面的金字塔缓存，若想重新烘焙整月面金字塔，可使用`光照模拟网页`「模拟设置 → 高级设置」和`月面地图`「其他设置」里的「重新构建金字塔」。虽然代码支持，但不推荐直接使用超高分辨率的数据烘焙金字塔，不仅耗时，缓存体积也相当大。
-
-月面颜色需要在本地建立缓存，以方便快速渲染。默认使用 `albedo_detail=2`（19 px/deg，约 1.6 km/px，约 2.8 GB），这是不额外占盘的默认值。想要更细的颜色，可以重新烘焙高精度缓存：
+颜色纹理单独缓存。需要使用原始颜色分辨率时，可以运行：
 
 ```bash
 ./.venv/bin/python -m moonlib terrain --bake --albedo-detail 0
@@ -259,8 +191,7 @@ DEM、反照率、地貌库和月球照片工程，不需要再额外构建新�
 
 **已知边界**：
 
-- 高度角是几何量，不含逐点大气折射模型；`observational` 升落约定用固定的
-  +0.125° 合成阈值。
+- 升落时刻默认使用月面上缘和标准地平折射。实际观测还会受到当地气象和地平线遮挡的影响。
 - Danjon / Odeh / Yallop 判据是已发表的实测模型，作为**参考输出**提供，不参与筛选，
   其适用性随站点与观测者变化。
 - 网页与 `chinese_lunar_date` 显示的是**按 GB/T 33661 算出的真实农历**（新月定朔、
@@ -284,9 +215,7 @@ DEM、反照率、地貌库和月球照片工程，不需要再额外构建新�
 - **3D 地形切片**（`selection_tile` / 网页「3D模型」）在局部切平面里按**地面公里**建网格，
   不按经纬度：极区不会因经度线收敛而东西向压扁。顶面是地形，四周竖直、底面削平；
   STL 是毫米、z 向上的二进制文件。选框越过月缘会被拒绝；模型上限 768 采样。
-- **整月面分辨率上限**：默认缓存让月面直径约 2300 px 以内有真实细节；要再往上必须重建更细的
-缓存（`--detail 0 --albedo-detail 0`，约 3.5 GB）。数据本身的极限是月面直径约 7300 px
-——再大只是插值放大。
+- **全月面细节**取决于高程与颜色数据、缓存精度和输出尺寸。放大图像无法恢复源数据没有记录的细节。
 
 ---
 

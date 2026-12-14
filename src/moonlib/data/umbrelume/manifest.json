@@ -1,0 +1,964 @@
+{
+  "axes": {
+    "cie": [
+      "wavelength",
+      "XYZ"
+    ],
+    "components": [
+      "unique_b",
+      "component"
+    ],
+    "factors": [
+      "component",
+      "wavelength"
+    ],
+    "rgbMatrix": [
+      "RGB",
+      "XYZ"
+    ]
+  },
+  "boundaries_m": [
+    4599731.021637462,
+    8175010.251865169
+  ],
+  "common": {
+    "byteLength": 5189924,
+    "decodedByteLength": 32780400,
+    "encoding": "gzip",
+    "fields": {
+      "cie": {
+        "byteLength": 1944,
+        "dtype": "<f8",
+        "offset": 5032,
+        "shape": [
+          81,
+          3
+        ]
+      },
+      "factors": {
+        "byteLength": 1296,
+        "dtype": "<f8",
+        "offset": 4568472,
+        "shape": [
+          2,
+          81
+        ]
+      },
+      "geometry-0-altitude": {
+        "byteLength": 5824,
+        "dtype": "<f8",
+        "offset": 6827352,
+        "shape": [
+          728
+        ]
+      },
+      "geometry-0-b": {
+        "byteLength": 106368,
+        "dtype": "<f8",
+        "offset": 6720984,
+        "shape": [
+          13296
+        ]
+      },
+      "geometry-0-bending": {
+        "byteLength": 5824,
+        "dtype": "<f8",
+        "offset": 6839000,
+        "shape": [
+          728
+        ]
+      },
+      "geometry-0-components": {
+        "byteLength": 212736,
+        "dtype": "<f8",
+        "offset": 11143512,
+        "shape": [
+          13296,
+          2
+        ]
+      },
+      "geometry-0-impact": {
+        "byteLength": 5824,
+        "dtype": "<f8",
+        "offset": 6833176,
+        "shape": [
+          728
+        ]
+      },
+      "geometry-0-index": {
+        "byteLength": 2149344,
+        "dtype": "<u2",
+        "offset": 4571640,
+        "shape": [
+          1074672
+        ]
+      },
+      "geometry-0-offsets": {
+        "byteLength": 1872,
+        "dtype": "<u4",
+        "offset": 4569768,
+        "shape": [
+          468
+        ]
+      },
+      "geometry-0-weightDelta": {
+        "byteLength": 4298688,
+        "dtype": "<i4",
+        "offset": 6844824,
+        "shape": [
+          1074672
+        ]
+      },
+      "geometry-1-altitude": {
+        "byteLength": 6048,
+        "dtype": "<f8",
+        "offset": 13682264,
+        "shape": [
+          756
+        ]
+      },
+      "geometry-1-b": {
+        "byteLength": 108160,
+        "dtype": "<f8",
+        "offset": 13574104,
+        "shape": [
+          13520
+        ]
+      },
+      "geometry-1-bending": {
+        "byteLength": 6048,
+        "dtype": "<f8",
+        "offset": 13694360,
+        "shape": [
+          756
+        ]
+      },
+      "geometry-1-components": {
+        "byteLength": 216320,
+        "dtype": "<f8",
+        "offset": 18132376,
+        "shape": [
+          13520,
+          2
+        ]
+      },
+      "geometry-1-impact": {
+        "byteLength": 6048,
+        "dtype": "<f8",
+        "offset": 13688312,
+        "shape": [
+          756
+        ]
+      },
+      "geometry-1-index": {
+        "byteLength": 2215984,
+        "dtype": "<u2",
+        "offset": 11358120,
+        "shape": [
+          1107992
+        ]
+      },
+      "geometry-1-offsets": {
+        "byteLength": 1872,
+        "dtype": "<u4",
+        "offset": 11356248,
+        "shape": [
+          468
+        ]
+      },
+      "geometry-1-weightDelta": {
+        "byteLength": 4431968,
+        "dtype": "<i4",
+        "offset": 13700408,
+        "shape": [
+          1107992
+        ]
+      },
+      "geometry-2-altitude": {
+        "byteLength": 6160,
+        "dtype": "<f8",
+        "offset": 20718616,
+        "shape": [
+          770
+        ]
+      },
+      "geometry-2-b": {
+        "byteLength": 109056,
+        "dtype": "<f8",
+        "offset": 20609560,
+        "shape": [
+          13632
+        ]
+      },
+      "geometry-2-bending": {
+        "byteLength": 6160,
+        "dtype": "<f8",
+        "offset": 20730936,
+        "shape": [
+          770
+        ]
+      },
+      "geometry-2-components": {
+        "byteLength": 218112,
+        "dtype": "<f8",
+        "offset": 25255080,
+        "shape": [
+          13632,
+          2
+        ]
+      },
+      "geometry-2-impact": {
+        "byteLength": 6160,
+        "dtype": "<f8",
+        "offset": 20724776,
+        "shape": [
+          770
+        ]
+      },
+      "geometry-2-index": {
+        "byteLength": 2258992,
+        "dtype": "<u2",
+        "offset": 18350568,
+        "shape": [
+          1129496
+        ]
+      },
+      "geometry-2-offsets": {
+        "byteLength": 1872,
+        "dtype": "<u4",
+        "offset": 18348696,
+        "shape": [
+          468
+        ]
+      },
+      "geometry-2-weightDelta": {
+        "byteLength": 4517984,
+        "dtype": "<i4",
+        "offset": 20737096,
+        "shape": [
+          1129496
+        ]
+      },
+      "geometry-3-altitude": {
+        "byteLength": 6328,
+        "dtype": "<f8",
+        "offset": 27903848,
+        "shape": [
+          791
+        ]
+      },
+      "geometry-3-b": {
+        "byteLength": 110400,
+        "dtype": "<f8",
+        "offset": 27793448,
+        "shape": [
+          13800
+        ]
+      },
+      "geometry-3-bending": {
+        "byteLength": 6328,
+        "dtype": "<f8",
+        "offset": 27916504,
+        "shape": [
+          791
+        ]
+      },
+      "geometry-3-components": {
+        "byteLength": 220800,
+        "dtype": "<f8",
+        "offset": 32559600,
+        "shape": [
+          13800,
+          2
+        ]
+      },
+      "geometry-3-impact": {
+        "byteLength": 6328,
+        "dtype": "<f8",
+        "offset": 27910176,
+        "shape": [
+          791
+        ]
+      },
+      "geometry-3-index": {
+        "byteLength": 2318384,
+        "dtype": "<u2",
+        "offset": 25475064,
+        "shape": [
+          1159192
+        ]
+      },
+      "geometry-3-offsets": {
+        "byteLength": 1872,
+        "dtype": "<u4",
+        "offset": 25473192,
+        "shape": [
+          468
+        ]
+      },
+      "geometry-3-weightDelta": {
+        "byteLength": 4636768,
+        "dtype": "<i4",
+        "offset": 27922832,
+        "shape": [
+          1159192
+        ]
+      },
+      "outer": {
+        "byteLength": 3736,
+        "dtype": "<f8",
+        "offset": 4564736,
+        "shape": [
+          467
+        ]
+      },
+      "radius": {
+        "byteLength": 3736,
+        "dtype": "<f8",
+        "offset": 0,
+        "shape": [
+          467
+        ]
+      },
+      "reference": {
+        "byteLength": 648,
+        "dtype": "<f8",
+        "offset": 4384,
+        "shape": [
+          81
+        ]
+      },
+      "referenceXYZ": {
+        "byteLength": 24,
+        "dtype": "<f8",
+        "offset": 7048,
+        "shape": [
+          3
+        ]
+      },
+      "rgbMatrix": {
+        "byteLength": 72,
+        "dtype": "<f8",
+        "offset": 6976,
+        "shape": [
+          3,
+          3
+        ]
+      },
+      "wave": {
+        "byteLength": 648,
+        "dtype": "<f8",
+        "offset": 3736,
+        "shape": [
+          81
+        ]
+      },
+      "weight": {
+        "byteLength": 4557664,
+        "dtype": "<f4",
+        "offset": 7072,
+        "shape": [
+          1139416
+        ]
+      }
+    },
+    "file": "data/common.bin.gz",
+    "sha256": "8cea569e05e72b3ad2e22397a796e4e30ad755369287daad5661d073815b4211"
+  },
+  "data_bytes": 5523231,
+  "defaults": {
+    "aod": 0.013,
+    "du": 300,
+    "ev": 9.5,
+    "preset": "opac",
+    "rh": 0.5,
+    "x_m": 2860000,
+    "y_m": 0
+  },
+  "domain": {
+    "aod": [
+      0,
+      0.2
+    ],
+    "du": [
+      0,
+      600
+    ],
+    "ev": [
+      -4,
+      20
+    ],
+    "positive_aod_min": 0.001,
+    "radius_m": [
+      0,
+      9000000
+    ],
+    "rh": [
+      0.5,
+      0.99
+    ]
+  },
+  "families": {
+    "family-0": {
+      "byteLength": 20,
+      "decodedByteLength": 0,
+      "encoding": "gzip",
+      "fields": {
+        "components": {
+          "byteLength": 0,
+          "dtype": "<f8",
+          "offset": 0,
+          "shape": [
+            13296,
+            0
+          ]
+        },
+        "factors": {
+          "byteLength": 0,
+          "dtype": "<f8",
+          "offset": 0,
+          "shape": [
+            0,
+            81
+          ]
+        }
+      },
+      "file": "data/family-0.bin.gz",
+      "geometry": "geometry-0",
+      "sha256": "f1b651238a58fe290baec6c5e32f3bdb1943dd2bd582f02569231f7a757c7837"
+    },
+    "family-1": {
+      "byteLength": 48206,
+      "decodedByteLength": 108808,
+      "encoding": "gzip",
+      "fields": {
+        "components": {
+          "byteLength": 108160,
+          "dtype": "<f8",
+          "offset": 0,
+          "shape": [
+            13520,
+            1
+          ]
+        },
+        "factors": {
+          "byteLength": 648,
+          "dtype": "<f8",
+          "offset": 108160,
+          "shape": [
+            1,
+            81
+          ]
+        }
+      },
+      "file": "data/family-1.bin.gz",
+      "geometry": "geometry-1",
+      "sha256": "5315de26a848230642690b35686dcec535acfbf2b4371ca4aa2fcbb32ba582bd"
+    },
+    "family-2": {
+      "byteLength": 118807,
+      "decodedByteLength": 219408,
+      "encoding": "gzip",
+      "fields": {
+        "components": {
+          "byteLength": 218112,
+          "dtype": "<f8",
+          "offset": 0,
+          "shape": [
+            13632,
+            2
+          ]
+        },
+        "factors": {
+          "byteLength": 1296,
+          "dtype": "<f8",
+          "offset": 218112,
+          "shape": [
+            2,
+            81
+          ]
+        }
+      },
+      "file": "data/family-2.bin.gz",
+      "geometry": "geometry-2",
+      "sha256": "ca142156d4ecb4ee1ecd23c0367e9e5a172a09153966d1522c5432ea307c09b2"
+    },
+    "family-3": {
+      "byteLength": 166274,
+      "decodedByteLength": 333144,
+      "encoding": "gzip",
+      "fields": {
+        "components": {
+          "byteLength": 331200,
+          "dtype": "<f8",
+          "offset": 0,
+          "shape": [
+            13800,
+            3
+          ]
+        },
+        "factors": {
+          "byteLength": 1944,
+          "dtype": "<f8",
+          "offset": 331200,
+          "shape": [
+            3,
+            81
+          ]
+        }
+      },
+      "file": "data/family-3.bin.gz",
+      "geometry": "geometry-3",
+      "sha256": "b2a35b76973a90d5429ebc512d8363d07e73c7e9acbac252eed1997b408bd01c"
+    }
+  },
+  "generator": "uv run python tools/export_web_demo.py --out <empty-dir>",
+  "geometries": {
+    "geometry-0": {
+      "altitude": "geometry-0-altitude",
+      "b": "geometry-0-b",
+      "bending": "geometry-0-bending",
+      "components": "geometry-0-components",
+      "impact": "geometry-0-impact",
+      "index": "geometry-0-index",
+      "offsets": "geometry-0-offsets",
+      "weightDelta": "geometry-0-weightDelta"
+    },
+    "geometry-1": {
+      "altitude": "geometry-1-altitude",
+      "b": "geometry-1-b",
+      "bending": "geometry-1-bending",
+      "components": "geometry-1-components",
+      "impact": "geometry-1-impact",
+      "index": "geometry-1-index",
+      "offsets": "geometry-1-offsets",
+      "weightDelta": "geometry-1-weightDelta"
+    },
+    "geometry-2": {
+      "altitude": "geometry-2-altitude",
+      "b": "geometry-2-b",
+      "bending": "geometry-2-bending",
+      "components": "geometry-2-components",
+      "impact": "geometry-2-impact",
+      "index": "geometry-2-index",
+      "offsets": "geometry-2-offsets",
+      "weightDelta": "geometry-2-weightDelta"
+    },
+    "geometry-3": {
+      "altitude": "geometry-3-altitude",
+      "b": "geometry-3-b",
+      "bending": "geometry-3-bending",
+      "components": "geometry-3-components",
+      "impact": "geometry-3-impact",
+      "index": "geometry-3-index",
+      "offsets": "geometry-3-offsets",
+      "weightDelta": "geometry-3-weightDelta"
+    }
+  },
+  "geometry": {
+    "moon_distance_m": 384400000.0,
+    "sun_distance_m": 149597870700.0,
+    "sun_radius_m": 695700000.0
+  },
+  "inputs_sha256": {
+    "eclipse/__init__.py": "bc6a848e7899872101fdb1ddbe6f9f66c1a92a7f5cfca2d28eb35db5fdb7adba",
+    "eclipse/__main__.py": "6d8b7d7846a845059d7a3107143f11131f63c5511d669b44085b15ec5e3d2279",
+    "eclipse/aerosol.py": "354853d6c5d4b1516439c775d3573dda21169debb832d2098c5ac793cae73ffa",
+    "eclipse/atmosphere.py": "cc83b191afe0584e6fbed5fdf0df54c5c30e1ffd25497e535f69c57b62d4cd7b",
+    "eclipse/cli.py": "02d62fd90a46a3fc180b7278f2733aa7a823ee763e8800949a14657aac2b436f",
+    "eclipse/color.py": "2eaa03e22090c06eb1ba1af90744bfd503cf27a7f9178dd6f8db978129d7a071",
+    "eclipse/data/SOURCES.md": "5879155036e6454646bd87863b382096de21cfcaa587c07e113a34a9ffc34522",
+    "eclipse/data/calibrated_presets.json": "6f3bb68b59b5b010b14d6d8180f121b4d72acf72c1935b5e13c863cde9f90fd2",
+    "eclipse/data/cie1931_2deg.csv": "3f8de45150219f165c9a57c20346e3a7f04e183c3a1cdd2029ca3e8d3e9bff10",
+    "eclipse/data/o3_cross_section.csv": "4606941959561aeeb9bb6f967661888cb7f82ba92e4009b739106ac091ac2462",
+    "eclipse/data/solar_am0.csv": "a532555ff4d5bd8071b7aabed80aa0c167ddf6fd6e2d51c3cfe1916d265e793c",
+    "eclipse/rays.py": "b03491aa976cf2bfb3910464fe70ff8451e3afca7b05ed2056df4b42c14fc602",
+    "eclipse/report.py": "186e4bf3ac59a8b3d1e52ec0358b510f2e5e9f997583cf73e22946e727fd5e1f",
+    "eclipse/spectra.py": "1d977e31dbdc1ce34d2507296c178615df032a86ac0ef2cd91a01184a8938272",
+    "eclipse/style.py": "498e9cdac57215c4930b954faaacf6454ee0423a9ef0855477396b257f76e495",
+    "eclipse/transport.py": "b0c03afcc8ff4a4fc4f8d2f24209bf0a55bcfaf914040d27c196a226f190d584",
+    "pyproject.toml": "795eba60b09a35bc37e1d1687104b24b79af68115a14f070b7db5db94dd271f0",
+    "tools/export_web_demo.py": "01e92e61d5e5f55c5eeb6ba8da2786a564360bdef0c3f339d47e7c8c32407c49",
+    "uv.lock": "6ec0207eef2db9c7f937be82fd56f898173d578c3b8e7152ce585eb35d5cec02",
+    "web/app.js": "59672febfaef11a6cb640b86626e0172f64251a010fa61d151c0ad4140a9483d",
+    "web/index.html": "41822a2bb91ec9b9112808e251f1929319e2b62f5d4d009a895bcaccebfb535f",
+    "web/kernel.js": "4d71395f43de37b599fc9515e3afc19d1e5be952c6c44ee2a15199fe7ab0dcbc",
+    "web/moon_albedo.png": "bdc684010973e472d9f81d2498c2797091441586552e3c17af7296fde24c927a",
+    "web/styles.css": "531ed2bb66d73720c4540f8e327c01d6f228562df3969ee2dd15e45a16eb3431",
+    "web/visuals.js": "8e1478a4ee50d31a1d25343458fad02f211e3cef503927343a47b7b198f128d6",
+    "web/worker.js": "70cd4fd34641c2176903588dcced2a6e013ebe46147c6a91715cf1cfb1ae0699"
+  },
+  "moon_radius_m": 1737400.0,
+  "numerics": {
+    "height_step_m": 100.0,
+    "ray_quadrature_order": 48,
+    "receiver_integration_order": 8
+  },
+  "presets": {
+    "calibrated:dec2011": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013,
+        0.005,
+        0.18391557805870665
+      ],
+      "family": "family-3",
+      "kind": "calibrated",
+      "label": "dec_2011 \u2014 fitted, not a prior",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        },
+        {
+          "angstrom_blue": 0.74,
+          "angstrom_visible": 1.14,
+          "aod550": 0.005,
+          "bottom_m": 12000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 99000.0,
+          "top_m": 35000.0
+        },
+        {
+          "angstrom_blue": 0.34,
+          "angstrom_visible": 0.73,
+          "aod550": 0.18391557805870665,
+          "bottom_m": 0.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 10000.0
+        }
+      ],
+      "provenance": {
+        "calibrated_not_physical_prior": true,
+        "created_utc": "2026-11-11T03:20:42+00:00",
+        "event": "dec_2011",
+        "fit_holdout_split": {
+          "fit": {
+            "readout_count": 5,
+            "wavelength_nm": [
+              550.0,
+              600.0,
+              650.0,
+              700.0,
+              750.0
+            ]
+          },
+          "holdout": {
+            "readout_count": 2,
+            "wavelength_nm": [
+              450.0,
+              500.0
+            ]
+          }
+        },
+        "inversion_product": "validation/results/atmosphere_inversion/inversion.json",
+        "kind": "calibrated",
+        "note": "Calibration lane: fitted to this event's brightness residual on the production two-layer default; not a physical prior and never a default. Name-to-event mapping lives only in the 'event' field.",
+        "preset": "dec2011",
+        "registry_path": "eclipse/data/calibrated_presets.json",
+        "sha256": "77b4b95986c5bedc84af13454bfc513581b31073388022b3be4f720d913aefcb",
+        "source_class": "calibrated_registry"
+      }
+    },
+    "calibrated:feb1990": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013,
+        0.005,
+        0.07278811248646479
+      ],
+      "family": "family-3",
+      "kind": "calibrated",
+      "label": "event_1990_02_09 \u2014 fitted, not a prior",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        },
+        {
+          "angstrom_blue": 0.74,
+          "angstrom_visible": 1.14,
+          "aod550": 0.005,
+          "bottom_m": 12000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 99000.0,
+          "top_m": 35000.0
+        },
+        {
+          "angstrom_blue": 0.34,
+          "angstrom_visible": 0.73,
+          "aod550": 0.07278811248646479,
+          "bottom_m": 0.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 10000.0
+        }
+      ],
+      "provenance": {
+        "calibrated_not_physical_prior": true,
+        "created_utc": "2026-11-11T03:20:42+00:00",
+        "event": "event_1990_02_09",
+        "fit_holdout_split": {
+          "fit": {
+            "definition": "single whole-disk broadband readout",
+            "readout_count": 1
+          },
+          "holdout": "cross-event prediction matrix rows are its holdout account (no event-internal holdout)"
+        },
+        "inversion_product": "validation/results/atmosphere_inversion/inversion.json",
+        "kind": "calibrated",
+        "note": "Calibration lane: fitted to this event's brightness residual on the production two-layer default; not a physical prior and never a default. Name-to-event mapping lives only in the 'event' field.",
+        "preset": "feb1990",
+        "registry_path": "eclipse/data/calibrated_presets.json",
+        "sha256": "77b4b95986c5bedc84af13454bfc513581b31073388022b3be4f720d913aefcb",
+        "source_class": "calibrated_registry"
+      }
+    },
+    "calibrated:hst2019": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013,
+        0.005,
+        0.12036025043776977
+      ],
+      "family": "family-3",
+      "kind": "calibrated",
+      "label": "hst_2019 \u2014 fitted, not a prior",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        },
+        {
+          "angstrom_blue": 0.74,
+          "angstrom_visible": 1.14,
+          "aod550": 0.005,
+          "bottom_m": 12000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 99000.0,
+          "top_m": 35000.0
+        },
+        {
+          "angstrom_blue": 0.34,
+          "angstrom_visible": 0.73,
+          "aod550": 0.12036025043776977,
+          "bottom_m": 0.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 10000.0
+        }
+      ],
+      "provenance": {
+        "calibrated_not_physical_prior": true,
+        "created_utc": "2026-11-11T03:20:42+00:00",
+        "event": "hst_2019",
+        "fit_holdout_split": {
+          "fit": {
+            "window_nm": [
+              500.0,
+              570.0
+            ],
+            "window_row_count": 255
+          },
+          "holdout": {
+            "upper_exclusive": true,
+            "window_nm": [
+              430.0,
+              500.0
+            ],
+            "window_row_count": 255
+          },
+          "pool": {
+            "datasets": "grouping.umbral_in_eclipse (committed)",
+            "row_pools_jointly": true,
+            "umbral_dataset_count": 2
+          }
+        },
+        "inversion_product": "validation/results/atmosphere_inversion/inversion.json",
+        "kind": "calibrated",
+        "note": "Calibration lane: fitted to this event's brightness residual on the production two-layer default; not a physical prior and never a default. Name-to-event mapping lives only in the 'event' field.",
+        "preset": "hst2019",
+        "registry_path": "eclipse/data/calibrated_presets.json",
+        "sha256": "77b4b95986c5bedc84af13454bfc513581b31073388022b3be4f720d913aefcb",
+        "source_class": "calibrated_registry"
+      }
+    },
+    "calibrated:june2011": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013,
+        0.005,
+        0.025865877276886398
+      ],
+      "family": "family-3",
+      "kind": "calibrated",
+      "label": "june_2011 \u2014 fitted, not a prior",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        },
+        {
+          "angstrom_blue": 0.74,
+          "angstrom_visible": 1.14,
+          "aod550": 0.005,
+          "bottom_m": 12000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 99000.0,
+          "top_m": 35000.0
+        },
+        {
+          "angstrom_blue": 0.34,
+          "angstrom_visible": 0.73,
+          "aod550": 0.025865877276886398,
+          "bottom_m": 0.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 10000.0
+        }
+      ],
+      "provenance": {
+        "calibrated_not_physical_prior": true,
+        "created_utc": "2026-11-11T03:20:42+00:00",
+        "event": "june_2011",
+        "fit_holdout_split": {
+          "fit": {
+            "readout_count": 10,
+            "wavelength_nm": 677.0
+          },
+          "holdout": {
+            "readout_count": 8,
+            "wavelength_nm": 503.0
+          },
+          "source": "ROUND2 calibration split reuse (677 fit / 503 withheld)"
+        },
+        "inversion_product": "validation/results/atmosphere_inversion/inversion.json",
+        "kind": "calibrated",
+        "note": "Calibration lane: fitted to this event's brightness residual on the production two-layer default; not a physical prior and never a default. Name-to-event mapping lives only in the 'event' field.",
+        "preset": "june2011",
+        "registry_path": "eclipse/data/calibrated_presets.json",
+        "sha256": "77b4b95986c5bedc84af13454bfc513581b31073388022b3be4f720d913aefcb",
+        "source_class": "calibrated_registry"
+      }
+    },
+    "none": {
+      "amplitudes": [
+        1.0,
+        300.0
+      ],
+      "family": "family-0",
+      "kind": "counterfactual",
+      "label": "Molecular only",
+      "layers": []
+    },
+    "opac": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013,
+        0.005
+      ],
+      "family": "family-2",
+      "kind": "literature_prior",
+      "label": "OPAC two-layer prior",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        },
+        {
+          "angstrom_blue": 0.74,
+          "angstrom_visible": 1.14,
+          "aod550": 0.005,
+          "bottom_m": 12000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 99000.0,
+          "top_m": 35000.0
+        }
+      ]
+    },
+    "opac-ft": {
+      "amplitudes": [
+        1.0,
+        300.0,
+        0.013
+      ],
+      "family": "family-1",
+      "kind": "literature_prior",
+      "label": "OPAC free troposphere",
+      "layers": [
+        {
+          "angstrom_blue": 1.21,
+          "angstrom_visible": 1.58,
+          "aod550": 0.013,
+          "bottom_m": 2000.0,
+          "break_nm": 500.0,
+          "scale_height_m": 8000.0,
+          "top_m": 12000.0
+        }
+      ]
+    }
+  },
+  "rh_knots": [
+    [
+      0.5,
+      1.0
+    ],
+    [
+      0.7,
+      1.2317013136639305
+    ],
+    [
+      0.99,
+      7.145851134379914
+    ]
+  ],
+  "schema_version": 2,
+  "software_version": "0.3.0",
+  "source_notice": "Source-code MIT license does not license all source data. See SOURCES.md for per-source terms and verification status.",
+  "units": {
+    "altitude": "m",
+    "b": "m",
+    "bending": "rad",
+    "components": [
+      "air molecules m^-2",
+      "ozone molecules m^-2 DU^-1",
+      "per-layer tau550 per vertical AOD550"
+    ],
+    "impact": "m",
+    "radius": "m",
+    "reference": "W m^-2 nm^-1",
+    "wave": "nm",
+    "weight": "conserved annular area / solar disk area"
+  }
+}

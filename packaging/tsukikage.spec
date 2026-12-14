@@ -43,7 +43,7 @@ if not BUILD_DIR.is_absolute():
     # ``TSUKIKAGE_BUILD_DIR=out/windows-service`` writes and reads the same file.
     BUILD_DIR = (ROOT / BUILD_DIR).resolve()
 VERSION_FILE = ROOT / "src" / "moonlib" / "_version.py"
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 try:
     match = re.search(r'__version__\s*=\s*"([^"]+)"', VERSION_FILE.read_text(encoding="utf-8"))
     if match:
@@ -189,6 +189,21 @@ a = Analysis(
     noarchive=False,
 )
 
+# Inspect the expanded bundle, including directory and package-data entries.
+bundled = {Path(dest).as_posix() for dest, _, _ in a.datas}
+for dest in bundled:
+    path = Path(dest)
+    if (path.suffix.lower() in {".tif", ".tiff", ".exr", ".bsp", ".bpc", ".tpc", ".tls", ".tf"}
+            or path.name in {"clair_obscur_user.csv", "map_photos_dir.json"}
+            or (path.suffix == ".conf" and dest.startswith("web/") and dest != "web/settings/default.conf")):
+        raise SystemExit(f"External or personal data in executable: {dest}")
+for dest in ("web/static/moon-ui.css", "web/static/cerulea/manifest.json",
+             "web/static/cerulea/transmission.bin", "web/static/cerulea/twilight.bin",
+             "moonlib/data/umbrelume/manifest.json", "moonlib/data/umbrelume/data/common.bin.gz",
+             "moonlib/data/moon_outlines.geojson"):
+    if dest not in bundled:
+        raise SystemExit(f"Missing packaged asset: {dest}")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -213,10 +228,3 @@ exe = EXE(
     icon=icon,
     version=str(version_file) if version_file is not None else None,
 )
-
-# The one-file bundle must never contain a raster or a SPICE kernel: both are
-# attachments in the external kernels/ directory.
-for _dest, source in datas:
-    suffix = Path(source).suffix.lower()
-    if suffix in {".tif", ".tiff", ".exr"}:
-        raise SystemExit("lunar raster must not be bundled: %s" % source)

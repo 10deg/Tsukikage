@@ -103,6 +103,9 @@ jobs:
           Get-FileHash "$dist/Tsukikage.exe" -Algorithm SHA256 | Format-List
           Get-FileHash "out/windows-service/Tsukikage-windows-x64.zip" -Algorithm SHA256 | Format-List
 
+      - name: Verify packaged kernels and DEM selection across restarts
+        run: python packaging/check_windows.py out/windows-service/Tsukikage-windows-x64.zip
+
       - name: Upload Windows zip
         uses: actions/upload-artifact@v4
         with:
@@ -130,15 +133,13 @@ jobs:
           files: out/windows-service/Tsukikage-windows-x64.zip
           overwrite_files: true
           body: |
-            光照模拟 1.8.0 / 月面地图 1.3.0
+            光照模拟 1.8.1 / 月面地图 1.3.1
 
-            - 光照模拟和月面地图均采用全新界面，优化了控件布局与操作流程。
-            - 加快光照模拟渲染和事件预报计算。
-            - 事件预报新增「当日推荐」，按当前观测地点和日期列出可见事件。
-            - 完善 Clair-Obscur Effects，支持在事件预报中编辑内置事件和添加自定义事件。
-            - 支持使用高分辨率地形数据生成全月面图像。
-            - 新增「光照实验室」，可自定义光源方向和高度。
-            - 支持导入自己的月面照片及 MoonLabeler v2 校准配置，将照片用作 3D 地形模型的纹理，并模拟拍摄时的光照。
-            - 月面地图修复了部分线状地貌的错误轮廓，并优化了地图交互与性能。
+            - **界面与操作**　光照模拟和月面地图恢复黑色背景，统一工具栏、浮动窗口和参数面板的样式。地图导出的 PNG 也使用纯黑背景。
+            - **月食与天空**　月食模拟采用 Umbrelume 光谱模型，可调节大气条件、曝光和 HDR 强度。真实天空模拟加入暮光、低空折射与月面消光，支持连同当前取景一起保存。
+            - **Clair-Obscur Events**　内置月面光影事件由 43 条补全至 80 条。预报结合观测地点、月缘可见性和地形阴影，合并同一时段的 Lunar X 与 V，并在重合且可见时标出 L。
+            - **月升、月落与中天**　默认按月面上缘、实时视直径和标准地平折射计算升落时刻。可改用月心、固定视直径或关闭折射，中天可选择过子午线或达到最高点。
+            - **月面地图**　平移和缩放时优先加载当前视野的瓦片，取消过时请求。改进标注避让、比例尺和高程剖面的显示。
+            - **地形加载**　启动时自动选择分辨率最高的有效全球 DEM，全月面和近景均可使用。保留手动选择，分块构建高程缓存，降低首次加载的内存占用。修复部分视场的特写精度低于全月面缓存的问题。
 
-            解压 Windows x64 ZIP 后运行 `Tsukikage.exe`，并保留同目录下的 `kernels/`。高程和颜色纹理可放进该目录。
+            解压完整的 Windows x64 压缩包，保留与 `Tsukikage.exe` 同级的 `kernels/` 目录。包内已含 7 个默认 SPICE 内核。光照模拟另需一份全球 DEM，颜色纹理可选。首次使用 512 ppd 数据时，请为缓存预留约 11 GB 磁盘空间。

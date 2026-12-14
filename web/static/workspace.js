@@ -18,7 +18,7 @@
   const popupWindows = [];
   const panels = new Map();
   const docks = {left, full, events};
-  const dockNames = {left: '观测栏', full: '主视图', events: '事件栏'};
+  const dockNames = {left: '观测栏', full: '主视图', events: '工作栏'};
   const storageKey = 'moon-workspace-layout-v3';
   const phoneLayout = matchMedia('(max-width: 670px), (max-width: 1000px) and (pointer: coarse)');
   const hasTouch = navigator.maxTouchPoints > 0;
@@ -38,6 +38,8 @@
     focus: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5m5-3h6m-3-3v6',
     editBox: 'M3 9V4h5m6 0h6v5M3 15v5h6m3-5 5-5 3 3-5 5-4 1 1-4Z',
     fit: 'M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5',
+    clearMark: 'M9 21s-5-5-5-10a5 5 0 1 1 10 0c0 5-5 10-5 10ZM10 11a1 1 0 1 1-2 0 1 1 0 1 1 2 0Zm6 2 5 5m0-5-5 5',
+    clearTemporary: 'M14 10a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM16 14l5 5m0-5-5 5',
     clockwise: 'M4 11a8 8 0 0 1 13.7-5.7L20 8m0-5v5h-5m5 5a8 8 0 0 1-13.7 5.7L4 16m0 5v-5h5',
     sync: 'M4 8h14m-4-4 4 4-4 4m6 4H6m4-4-4 4 4 4',
     download: 'M12 4v11m-4-4 4 4 4-4M5 16v4h14v-4',
@@ -46,6 +48,14 @@
     terrain: 'M3 19 9 8l3 5 3-9 6 15H3Zm4-7 2 2 2-2',
     earthshine: 'M17 14a6 6 0 1 1-7-8 6 6 0 0 0 7 8Zm1-11v6m-3-3h6',
     chart: 'M5 5v14h14M8 14l3-4 3 2 4-5',
+    occultation: 'M5 14a7.5 7.5 0 1 1 6 5.4M2 21Q9 10 22 8',
+    skyPosition: 'M2 18a10 11.5 0 0 1 20 0ZM1 18h22M7 14h.2M10 10h.1',
+    sunAltitude: 'M20 7a3 3 0 1 1-6 0a3 3 0 1 1 6 0ZM17 1v1m5 5h1M11 7h1m5 5v1M13 3l.6.6M21 3l-.6.6M21 11l-.6-.6M2 20h20M3 20l10-9M11 20a8 8 0 0 0-2-5',
+    compare: 'M13 3H3v18h18v-9M3 17l5-6 4 5 2-2 7 7M18 2l1.2 3.8L23 7l-3.8 1.2L18 12l-1.2-3.8L13 7l3.8-1.2Z',
+    farSide: 'M19 12a7 7 0 1 0-14 0M3 12Q-1 15 6 17q8 2 15-1m-4-3 4 3-3 4M8 11a2 2 0 0 1 3-2',
+    eclipse: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z',
+    eclipseSettings: 'M3 13a8 8 0 0 1 12-9M5 7a7 7 0 0 1 5 6M12 11h10m-10 7h10M15 9v4m4 3v4',
+    skySettings: 'M3 15h9m-7-3a5 5 0 0 1 9-3M9 3v1M3 6l1 1m10 6h8m-8 6h8M16 11v4m4 2v4',
     sky: 'M4 18h16M7 15a5 5 0 0 1 10 0m-5-9V4M6 9 4 7m14 2 2-2',
     sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 3v2m0 14v2M3 12h2m14 0h2M6 6l1.5 1.5m9 9L18 18M6 18l1.5-1.5m9-9L18 6',
     lighting: 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8',
@@ -57,12 +67,19 @@
     layers: 'm4 9 8-5 8 5-8 5Zm0 4 8 5 8-5M4 17l8 5 8-5',
     folder: 'M4 7h6l2 2h8v10H4z',
     clock: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-8-4v4l3 2',
-    up: 'm6 15 6-6 6 6',
-    down: 'm6 9 6 6 6-6',
+    up: 'm4 16 8-8 8 8',
+    down: 'm4 8 8 8 8-8',
     previous: 'm15 6-6 6 6 6',
     next: 'm9 6 6 6-6 6',
     search: 'M15.5 10a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Zm-1.6 3.9 5.6 5.6',
     hand: 'M8 12V7a1.5 1.5 0 0 1 3 0v4-6a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6-2a1.5 1.5 0 0 1 3 0v4a6 6 0 0 1-6 6h-2c-2 0-4-1-5-3l-3-4a1.5 1.5 0 0 1 2-2l2 2',
+  };
+  const iconFills = {
+    skyPosition: '<path stroke="none" fill="currentColor" d="M14 8l1.4 3.7L19 13l-3.6 1.3L14 18l-1.4-3.7L9 13l3.6-1.3Z"/>',
+    occultation: '<path stroke="none" fill="currentColor" d="M10 14a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z"/>',
+    // The band follows the offset umbral arc (radius 2.65 lunar radii).
+    eclipse: '<path stroke-width="1.15" opacity="0.68" d="M4.29 8.42L10.25 6.25M3.55 12.95L15.07 8.75M4.92 16.7L18.61 11.72M8.39 19.7L19.71 15.58"/>'
+      + '<path stroke-width="1.85" d="M8.14 4.54A23.85 23.85 0 0 1 20.4 12.2"/>',
   };
   let activeMenu = null;
   let activePopup = null;
@@ -80,7 +97,7 @@
   function icon(button, name, label) {
     button.classList.add('workspace-icon');
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-      + 'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'
+      + 'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (iconFills[name] || '') + '<path d="'
       + iconPaths[name] + '"/></svg>';
     if (label) {
       button.title = label;
@@ -114,12 +131,18 @@
       position(popup.window, popup.window.x, popup.window.y);
       return;
     }
-    const anchor = popup.anchor.getBoundingClientRect();
+    // In the narrow title bar, opening a nested panel closes the overflow
+    // menu. Its button then has no box, so use the visible trigger instead.
+    const trigger = popup.anchor.getClientRects().length ? popup.anchor : popup.fallbackFocus || popup.anchor;
+    const anchor = trigger.getBoundingClientRect();
     const bounds = popup.content.getBoundingClientRect();
     const edge = 6;
     const viewportWidth = document.documentElement.clientWidth;
     let preferredX = popup.alignStart ? anchor.left : anchor.right - bounds.width;
     let preferredY = popup.below ? anchor.bottom + edge : anchor.top - bounds.height - edge;
+    // When the title wraps, keep its second row of tools reachable.
+    const title = popup.below && trigger.closest('.disk-title-row');
+    if (title) preferredY = Math.max(preferredY, title.getBoundingClientRect().bottom + 2);
     if (popup.below && preferredY + bounds.height > window.innerHeight - edge) {
       const above = anchor.top - bounds.height - edge;
       if (above >= edge) preferredY = above;
@@ -151,7 +174,9 @@
     }
   }
 
-  function registerPopup(button, content, {anchor = button, beside, below = false, alignStart = false, onOpen, movable = false} = {}) {
+  function registerPopup(button, content, {
+    anchor = button, beside, below = false, alignStart = false, onOpen, movable = false, dragHandle,
+  } = {}) {
     content.classList.add('workspace-control-popup');
     content.hidden = true;
     button.setAttribute('aria-controls', content.id);
@@ -164,11 +189,15 @@
       popup.window = {panel: content, popup: true};
       popupWindows.push(popup.window);
       if (!popupHeads.has(content)) {
-        const head = content.querySelector(':scope > .pane-head') || element('div', 'pane-head');
-        const title = head.querySelector('h3') || element('h3', 'workspace-popup-title');
-        head.prepend(title);
+        let head = dragHandle;
+        let title = null;
+        if (!head) {
+          head = content.querySelector(':scope > .pane-head') || element('div', 'pane-head');
+          title = head.querySelector('h3') || element('h3', 'workspace-popup-title');
+          head.prepend(title);
+          content.prepend(head);
+        }
         head.classList.add('workspace-popup-drag');
-        content.prepend(head);
         const body = element('div', 'workspace-popup-body');
         body.append(...[...content.children].filter(node => node !== head));
         content.append(body);
@@ -202,7 +231,8 @@
       button.setAttribute('aria-expanded', 'true');
       activePopup = popup;
       if (popup.window) {
-        popupHeads.get(content).textContent = button.textContent.trim() || button.getAttribute('aria-label');
+        const title = popupHeads.get(content);
+        if (title) title.textContent = button.textContent.trim() || button.getAttribute('aria-label');
         paintFloatSize(popup.window);
       }
       positionPopup(popup);
@@ -210,8 +240,12 @@
     return button;
   }
 
-  function cornerPopup(name, label, content, anchor, options = {}) {
-    const button = iconButton(name, label);
+  function cornerPopup(name, label, content, anchor, {showLabel = false, ...options} = {}) {
+    const button = showLabel
+      ? addActionIcon(element('button', 'ghost mini', label), name)
+      : iconButton(name, label);
+    button.type = 'button';
+    if (showLabel) button.setAttribute('aria-label', label);
     button.classList.remove('workspace-action');
     const title = element('h3', 'workspace-popup-title', label);
     content.classList.add('workspace-corner-popup');
@@ -257,46 +291,35 @@
 
   const toolbar = layout.querySelector('.col-actions');
   const brand = element('header', 'workspace-brand-bar');
-  const title = element('h1', 'workspace-brand', 'Tsukikage');
+  const title = element('h1', 'workspace-brand', '光照模拟');
   const brandMark = element('img', 'workspace-brand-mark');
   brandMark.src = '/static/tsukikage-logo.png';
   brandMark.alt = '';
-  title.prepend(brandMark);
-  brand.append(title, byId('app-version'));
-  const tools = element('div', 'workspace-quick-tools');
-  tools.id = 'workspace-features';
-  tools.addEventListener('click', event => {
-    if (event.target.closest('button')) closePopup();
-  });
-  function addQuickTool(button, name, label) {
-    button.setAttribute('aria-label', label);
-    button.replaceChildren(element('span', 'workspace-tool-name', label));
-    tools.append(addActionIcon(button, name));
-    const windowId = {chart: 'curve-window', sky: 'sky-window', calculator: 'calculator-window'}[name]
+  title.title = 'Tsukikage';
+  brand.append(brandMark, title, byId('app-version'));
+  const observationTools = element('div', 'workspace-observation-tools');
+  observationTools.setAttribute('role', 'group');
+  observationTools.setAttribute('aria-label', '观测工具');
+  function addQuickTool(button, name, label, tab) {
+    observationTools.append(icon(button, name, label));
+    const windowId = {chart: 'curve-window', skyPosition: 'sky-window', calculator: 'calculator-window'}[name]
       || 'experiment-window';
     const backdrop = byId(windowId).closest('.sky-backdrop');
     const reflect = () => button.setAttribute('aria-expanded', String(!backdrop.hidden
-      && (windowId !== 'experiment-window' || experimentPaneForTool(name) === state.experimentTab)));
+      && (!tab || tab === state.experimentTab)));
     button.setAttribute('aria-controls', windowId);
     reflect();
     new MutationObserver(reflect).observe(backdrop, {attributes: true, subtree: true, attributeFilter: ['hidden']});
   }
-  function experimentPaneForTool(name) {
-    return {sun: 'sun', calendar: 'birthday', stereo: 'naked'}[name];
-  }
+  addQuickTool(byId('sky-open'), 'skyPosition', '天空位置示意图');
   addQuickTool(byId('curve-open'), 'chart', '曲线图');
-  addQuickTool(byId('sky-open'), 'sky', '天空位置');
-  for (const [tab, name] of [['sun', 'sun'], ['birthday', 'calendar']]) {
-    const label = byId('experiment-tab-' + tab).textContent;
+  for (const [tab, name] of [['sun', 'sunAltitude'], ['birthday', 'calendar']]) {
     const button = element('button', 'ghost mini');
     button.type = 'button';
-    button.title = label;
     button.addEventListener('click', () => openExperiment(tab, button));
-    addQuickTool(button, name, label);
+    addQuickTool(button, name, byId('experiment-tab-' + tab).textContent, tab);
   }
-  const nakedEye = byId('experiment-open');
-  nakedEye.title = '裸眼3D';
-  addQuickTool(nakedEye, 'stereo', '裸眼3D');
+  addQuickTool(byId('experiment-open'), 'stereo', '裸眼3D', 'naked');
   addQuickTool(byId('calculator-open'), 'calculator', '计算器');
   document.querySelector('#experiment-window .experiment-tabs').hidden = true;
   for (const [id, glyph, label] of [
@@ -325,8 +348,8 @@
   const cameraTools = element('div', 'workspace-camera-tools');
   const occultation = byId('occultation-track');
   occultation.textContent = '掩星轨迹';
-  cameraTools.append(byId('viewpoint'), byId('disk-mirror-h'), byId('disk-mirror-v'),
-    byId('view-3d'), occultation);
+  cameraTools.append(toolIcon('viewpoint', 'farSide', '月背模式'), byId('disk-mirror-h'), byId('disk-mirror-v'),
+    byId('view-3d'));
   const annotationButton = byId('label-more');
   annotationButton.className = 'ghost mini';
   annotationButton.textContent = '标注设置';
@@ -349,8 +372,15 @@
     featureSearch, byId('feature-options'));
   const density = byId('label-density').closest('label');
   density.classList.add('workspace-density');
-  const measureButton = byId('measure-tool');
+  const measureButton = toolIcon('measure-tool', 'measure', '测量');
   diskTitle.append(cameraTools);
+  const skySettings = byId('real-sky-settings');
+  for (const id of ['disk-sky-settings', 'sky-real-settings']) {
+    registerPopup(byId(id), skySettings, {
+      below: true, movable: true, dragHandle: skySettings.querySelector('.pane-head'),
+    });
+  }
+  toolIcon('real-sky-close', 'close', '关闭').addEventListener('click', () => closePopup(true));
   function checkIcon(id, name, label) {
     const input = byId(id);
     const holder = input.closest('label');
@@ -360,29 +390,66 @@
     holder.replaceChildren(input, icon(element('span'), name));
     return holder;
   }
+  for (const [id, name, label] of [
+    ['anim-earthshine', 'earthshine', '动画地照'],
+    ['anim-annotated', 'terrain', '动画地貌与几何标注'],
+  ]) checkIcon(id, name, label);
   const shadow = checkIcon('label-shadow', 'moon', '夜面标注');
   const labelReset = byId('label-reset');
   labelReset.classList.remove('icon');
   labelReset.textContent = '复位';
   const annotationControls = element('div', 'workspace-annotation-switch');
   const annotationTools = element('div', 'workspace-annotation-switch workspace-annotation-tools');
-  const annotationFold = iconButton('previous', '收起标注工具栏');
+  const annotationFold = iconButton('down', '展开标注选项');
   annotationFold.id = 'annotation-toolbar-toggle';
   annotationTools.id = 'annotation-toolbar-adjustments';
   annotationControls.id = 'annotation-toolbar-controls';
   annotationFold.setAttribute('aria-controls', 'annotation-toolbar-controls annotation-toolbar-adjustments');
-  const halo = iconButton('sun', '月面光晕');
+  const halo = addActionIcon(element('button', 'ghost mini'), 'sun');
+  halo.type = 'button';
+  halo.title = '月面光晕';
   halo.id = 'disk-halo';
   halo.setAttribute('aria-pressed', 'true');
   halo.addEventListener('click', () => toggleDiskDisplay(halo.id));
-  const diameter = iconButton('diameter', '视直径修正');
+  const diameter = addActionIcon(element('button', 'ghost mini'), 'diameter');
+  diameter.type = 'button';
   diameter.id = 'disk-angular-scale';
   diameter.title = '按视直径显示相对大小，以 34 角分为 100% 基准';
   diameter.setAttribute('aria-pressed', 'true');
   diameter.addEventListener('click', () => toggleDiskDisplay(diameter.id));
   const earthshine = checkIcon('disk-earthshine', 'earthshine', '显示地照并随全月面保存');
-  annotationControls.append(annotate, labelReset, density, shadow, diameter, halo, earthshine, measureButton);
-  annotationTools.append(annotationButton, search, annotationFold);
+  annotationControls.append(density, labelReset, shadow);
+  annotationTools.append(annotationButton);
+  const annotationShortcuts = [];
+  for (const [id, glyph, bounds] of [
+    ['label-focus', 'fit', '3 3 18 18'],
+    ['manual-clear', 'clearMark', '3 3 20 20'],
+    ['temporary-clear', 'clearTemporary', '2 2 21 20'],
+  ]) {
+    const action = byId(id);
+    const button = iconButton(glyph, action.textContent.trim());
+    button.id = `${id}-shortcut`;
+    button.classList.add('workspace-annotation-shortcut');
+    button.querySelector('svg').setAttribute('viewBox', bounds);
+    if (id === 'label-focus') {
+      const caption = element('span', 'workspace-label-focus-caption', '标');
+      caption.setAttribute('aria-hidden', 'true');
+      button.append(caption);
+    }
+    const sync = () => {
+      button.disabled = action.disabled;
+      if (action.hasAttribute('aria-pressed')) {
+        button.setAttribute('aria-pressed', action.getAttribute('aria-pressed'));
+      }
+    };
+    sync();
+    new MutationObserver(sync).observe(action, {attributes: true, attributeFilter: ['disabled', 'aria-pressed']});
+    button.addEventListener('click', () => action.click());
+    annotationShortcuts.push(button);
+  }
+  const [focusShortcut, manualClearShortcut, temporaryClearShortcut] = annotationShortcuts;
+  labelReset.before(focusShortcut);
+  annotationTools.append(manualClearShortcut, temporaryClearShortcut);
   labelBar.querySelector('.label-divider').remove();
   const labelBody = element('div', 'workspace-annotation-body');
   labelBody.append(...labelBar.children);
@@ -395,19 +462,25 @@
   const diskBody = byId('body-disk');
   const diskHud = element('div', 'workspace-disk-hud');
   const selectionInputs = diskBody.querySelector('.disk-selection');
-  const simple = element('button', 'ghost mini workspace-simple', '简洁模式');
+  const simple = iconButton('dock', '停靠预览');
+  simple.classList.add('workspace-simple');
+  simple.title = '将实时特写和模拟结果停靠到右栏';
   simple.setAttribute('aria-pressed', 'false');
-  const hudActions = element('div', 'workspace-hud-actions');
-  const features = element('button', 'ghost mini workspace-features-toggle');
-  features.id = 'workspace-features-toggle';
-  features.type = 'button';
-  features.title = '特色功能';
-  features.setAttribute('aria-label', '特色功能');
-  features.append(element('span', 'workspace-feature-caption', '特色功能'),
-    icon(element('span', 'workspace-feature-chevron'), 'down'));
-  registerPopup(features, tools, {alignStart: true});
-  hudActions.append(features, simple);
-  diskHud.append(hudActions, byId('coord-hud-disk'));
+  reset.before(simple);
+  const commands = element('div', 'moon-commands');
+  commands.setAttribute('role', 'group');
+  commands.setAttribute('aria-label', '月面工具');
+  const labelActions = element('div', 'moon-label-actions');
+  labelActions.append(annotate, annotationFold);
+  commands.append(labelActions, search);
+  const collapseAnnotations = iconButton('up', '收起标注选项');
+  collapseAnnotations.id = 'annotation-toolbar-collapse';
+  collapseAnnotations.setAttribute('aria-controls', annotationFold.getAttribute('aria-controls'));
+  collapseAnnotations.addEventListener('click', () => {
+    setAnnotationToolbarExpanded(false);
+    annotationFold.focus();
+  });
+  diskHud.append(byId('coord-hud-disk'));
   diskBody.querySelector('.disk-bottom-hud').remove();
   diskBody.before(scene);
   scene.append(diskBody, floatAnchors, diskHud);
@@ -430,8 +503,12 @@
   touchNew.setAttribute('aria-pressed', 'false');
   pointerTools.append(boxTool, touchEdit, panTool, disk.querySelector('[data-zoom="disk"]'));
   const canvasTools = element('div', 'workspace-canvas-tools');
-  canvasTools.append(annotationControls, annotationTools);
-  diskTitle.prepend(pointerTools);
+  const commandBar = element('div', 'moon-bar workspace-command-bar');
+  commandBar.append(commands);
+  canvasTools.append(commandBar, annotationControls, annotationTools);
+  const previewGroup = element('div', 'workspace-disk-preview-group');
+  previewGroup.append(pointerTools);
+  diskTitle.prepend(previewGroup);
   scene.append(canvasTools);
   diskBody.dataset.pointerMode = 'select';
   const setPanMode = enabled => {
@@ -495,12 +572,41 @@
 
   const diskToolbar = byId('preview-tools').closest('.view-toolbar');
   diskToolbar.className = 'workspace-preview-actions';
-  pointerTools.append(diskToolbar);
   const previewSettings = byId('preview-tools');
   const resolution = byId('preview-px').closest('.preview-resolution');
-  const previewSettingsButton = cornerPopup('sliders', '预览设置', previewSettings, diskToolbar, {beside: 'right'});
-  const diskSaveButton = cornerPopup('download', '保存全月面', byId('disk-save-bar'), diskToolbar, {beside: 'right'});
-  diskToolbar.append(resolution, previewSettingsButton, diskSaveButton);
+  pointerTools.append(resolution);
+  // Keep the resolution picker reachable when the zoom strip fills a phone.
+  new ResizeObserver(([entry]) => {
+    const menu = byId('preview-tools');
+    const compact = entry.contentRect.width < (hasTouch ? 438 : 380);
+    if (compact && resolution.parentElement !== menu) menu.append(resolution);
+    if (!compact && resolution.parentElement !== pointerTools) pointerTools.append(resolution);
+  }).observe(diskTitle);
+  // Keep file actions outside both the scrolling zoom controls and the
+  // overflow menu. Each popup stays anchored to its own visible button.
+  const diskFileTools = element('div', 'workspace-disk-file-tools');
+  const eclipseGroup = element('div', 'workspace-simulation-pair');
+  eclipseGroup.setAttribute('role', 'group');
+  eclipseGroup.setAttribute('aria-label', '月食模拟');
+  const eclipseToggle = toolIcon('eclipse-toggle', 'eclipse', '月食模拟');
+  const eclipse = icon(element('button', 'ghost mini'), 'eclipseSettings', '月食模拟设置');
+  eclipse.type = 'button';
+  eclipse.id = 'eclipse-open';
+  const eclipsePanel = byId('eclipse-settings');
+  registerPopup(eclipse, eclipsePanel, {
+    below: true, movable: true, dragHandle: eclipsePanel.querySelector('.pane-head'),
+  });
+  toolIcon('eclipse-close', 'close', '关闭').addEventListener('click', () => closePopup(true));
+  eclipseGroup.append(eclipseToggle, eclipse);
+  diskFileTools.append(
+    cornerPopup('sliders', '预览设置', previewSettings, undefined, {below: true, alignStart: true}),
+    cornerPopup('download', '保存全月面', byId('disk-save-bar'), undefined, {below: true, alignStart: true}),
+  );
+  for (const button of diskFileTools.querySelectorAll('button')) {
+    if (!button.title) button.title = button.getAttribute('aria-label');
+  }
+  diskToolbar.append(diskFileTools);
+  pointerTools.after(diskToolbar);
 
   const liveTitle = live.querySelector('figcaption');
   const liveCaption = byId('info-tabs');
@@ -526,17 +632,16 @@
     setExpanded(false);
     return {button, setExpanded};
   }
-  const coordinateTools = cornerToggle('中心坐标', selectionInputs);
+  const coordinateTools = cornerToggle('选区坐标', selectionInputs);
   const coordinatesBar = element('div', 'workspace-live-coordinates');
   coordinatesBar.append(coordinateTools.button, selectionInputs);
   liveBody.append(coordinatesBar);
   coordinatesBar.append(toolIcon('sel-reset-rot', 'reset', '旋转角归零'));
 
   const resultTitle = result.querySelector('figcaption');
-  const tabs = byId('result-tabs');
-  tabs.setAttribute('role', 'group');
-  tabs.setAttribute('aria-label', '模拟图像');
-  for (const tab of document.querySelectorAll('#result-tabs .tab, #proc-tabs .tab')) {
+  const switchIcon = icon(element('span', 'workspace-mode-switch'), 'compare');
+  byId('result-show-processed').prepend(switchIcon);
+  for (const tab of document.querySelectorAll('#proc-tabs .tab')) {
     tab.title = tab.textContent.trim();
   }
   const resultScene = element('div', 'workspace-result-scene');
@@ -587,7 +692,7 @@
     for (const button of viewsGrid.querySelectorAll(`[data-zoom-${attribute}]`)) icon(button, name, label);
   }
   for (const [bodyId, canvasId] of [['body-raw', 'raw'], ['body-proc', 'result']]) {
-    const empty = element('span', 'workspace-empty-image', '框选月面后生成模拟');
+    const empty = element('span', 'workspace-empty-image', '暂无模拟结果');
     byId(bodyId).append(empty);
     new MutationObserver(() => {
       empty.hidden = Boolean(canvasId === 'raw' ? state.rawImage : state.resultImage);
@@ -602,7 +707,7 @@
   function paintRange(input) {
     const min = Number(input.min || 0), max = Number(input.max || 100);
     const fraction = min === max ? 0 : (input.valueAsNumber - min) / (max - min);
-    input.style.setProperty('--workspace-range', (100 * fraction).toFixed(2) + '%');
+    input.style.setProperty('--ui-range', (100 * fraction).toFixed(2) + '%');
   }
   for (const input of document.querySelectorAll('input[type="range"]')) {
     paintRange(input);
@@ -639,18 +744,14 @@
   trainButton.type = 'button';
   resultSettings.append(registerPopup(trainButton, trainPanel, {anchor: result, beside: 'left', movable: true}));
   const procPanel = byId('proc-panel');
-  const procTabs = byId('proc-image-tabs');
-  procTabs.hidden = true;
   procPanel.classList.add('pane', 'workspace-parameter-popup');
-  for (const tab of procTabs.querySelectorAll('button')) {
-    const label = tab.textContent;
-    const button = element('button', 'ghost mini', label);
-    button.type = 'button';
-    resultSettings.append(registerPopup(button, procPanel, {
-      anchor: result, beside: 'left', movable: true,
-      onOpen: () => { procPanel.setAttribute('aria-label', label + '参数'); setProcImageTab(tab.dataset.image); },
-    }));
-  }
+  procPanel.setAttribute('aria-label', '后期处理');
+  const processingButton = element('button', 'ghost mini', '后期处理');
+  processingButton.type = 'button';
+  resultSettings.append(registerPopup(processingButton, procPanel, {
+    anchor: result, beside: 'left', movable: true,
+    dragHandle: procPanel.querySelector('#proc-imaging > .proc-section-heading'),
+  }));
   const labPanel = byId('lab-light-panel');
   const labLight = iconButton('lighting', '光照实验室');
   labLight.id = 'lab-light-open';
@@ -684,7 +785,6 @@
     ['mirror-h', 'horizontal', '结果水平镜像'],
     ['mirror-v', 'vertical', '结果垂直镜像'],
     ['mesh-reset', 'reset', '复位选框'],
-    ['measure-tool', 'measure', '测量工具'],
     ['events-start-sync', 'clockwise', '同步开始时间'],
     ['events-end-sync', 'clockwise', '同步结束时间'],
     ['settings-load', 'folder', '导入设置文件'],
@@ -739,17 +839,14 @@
     };
     setOpen(false);
     toggle.addEventListener('click', () => setOpen(drawer.hidden));
-    search.before(toggle);
+    manualClearShortcut.before(toggle);
     annotationToggles.push({drawer, toggle, setOpen, heading: columnHead});
   }
+  annotationTools.append(collapseAnnotations);
   function setAnnotationToolbarExpanded(expanded) {
-    for (const control of [labelReset, density, shadow, diameter, halo, earthshine, measureButton, annotationTools]) {
-      control.hidden = !expanded;
-    }
-    (expanded ? annotationTools : annotationControls).append(annotationFold);
-    annotationControls.classList.toggle('workspace-annotation-minimized', !expanded);
+    annotationControls.hidden = annotationTools.hidden = !expanded;
     annotationFold.setAttribute('aria-expanded', String(expanded));
-    icon(annotationFold, expanded ? 'previous' : 'next', expanded ? '收起标注工具栏' : '展开标注工具栏');
+    icon(annotationFold, expanded ? 'up' : 'down', expanded ? '收起标注选项' : '展开标注选项');
     if (!expanded) {
       setLabelControls(false);
       for (const entry of annotationToggles) entry.setOpen(false);
@@ -764,14 +861,18 @@
   coordinates.classList.add('workspace-observer-coordinates');
   coordinates.append(byId('tz').closest('label'));
   byId('settings-name').placeholder = '配置名';
-  const timeDock = element('div', 'workspace-time-dock');
-  const timeFields = element('div', 'workspace-time-fields');
-  const timeSteps = element('div', 'workspace-time-steps');
+  const leftClock = element('div', 'workspace-time-input');
+  const timeDock = element('div', 'workspace-time-dock workspace-floating-clock');
+  const timeFace = element('time', 'workspace-clock-face');
+  const clockToggle = iconButton('up', '展开时间栏');
+  clockToggle.classList.add('workspace-clock-toggle');
+  clockToggle.setAttribute('aria-controls', 'workspace-clock-editor');
   const when = byId('when');
   const timeRow = when.closest('.time-row');
-  when.hidden = true;
+  when.setAttribute('aria-label', '观测日期时间');
+  leftClock.append(when, toolIcon('sync-now', 'clock', '此刻'));
   timeDock.setAttribute('role', 'group');
-  timeDock.setAttribute('aria-label', '观测日期时间');
+  timeDock.setAttribute('aria-label', '浮动时间栏');
 
   const timeParts = [
     {label: '年', unit: 'y', digits: 4, min: 1, max: 9999},
@@ -781,17 +882,22 @@
     {label: '分', unit: 'm', digits: 2, min: 0, max: 59},
     {label: '秒', unit: 's', digits: 2, min: 0, max: 59},
   ];
+  const timeInputs = [];
   function readTimeParts() {
     const [year, month, day, hour, minute, second = '00'] = (when.value || wallClockNow()).split(/[-T:]/);
     return [year, month, day, hour, minute, second.slice(0, 2)];
   }
   function syncTimeParts() {
     const values = readTimeParts();
-    timeParts.forEach((part, index) => { part.input.value = values[index]; });
+    timeInputs.forEach((input, index) => { input.value = values[index]; });
+    const stamp = values.slice(0, 3).join('-') + 'T' + values.slice(3).join(':');
+    timeFace.dateTime = stamp;
+    timeFace.textContent = stamp.replace('T', ' ');
+    clockToggle.setAttribute('aria-description', timeFace.textContent);
   }
-  function commitTimePart(part, index) {
+  function commitTimePart(input, part, index) {
     const values = readTimeParts();
-    const text = part.input.value.trim();
+    const text = input.value.trim();
     if (!/^\d+$/.test(text)) {
       syncTimeParts();
       return;
@@ -812,55 +918,87 @@
     }
     syncTimeParts();
   }
-  timeParts.forEach((part, index) => {
-    const segment = element('div', 'workspace-time-segment');
-    const input = element('input');
-    part.input = input;
-    input.type = 'text';
-    input.inputMode = 'numeric';
-    input.maxLength = part.digits;
-    input.setAttribute('aria-label', part.label);
-    input.addEventListener('focus', () => input.select());
-    input.addEventListener('change', () => commitTimePart(part, index));
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        input.blur();
-      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        stepObservationTime(part.unit, event.key === 'ArrowUp' ? 1 : -1);
-        input.select();
-      }
+  // Both editors write through #when. Only the original field triggers a refresh.
+  function buildClock(editor, nowButton) {
+    const timeFields = element('div', 'workspace-time-fields');
+    const timeSteps = element('div', 'workspace-time-steps');
+    timeParts.forEach((part, index) => {
+      const segment = element('div', 'workspace-time-segment');
+      const input = element('input');
+      timeInputs.push(input);
+      input.type = 'text';
+      input.inputMode = 'numeric';
+      input.maxLength = part.digits;
+      input.setAttribute('aria-label', part.label);
+      input.addEventListener('focus', () => input.select());
+      input.addEventListener('change', () => commitTimePart(input, part, index));
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          input.blur();
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          stepObservationTime(part.unit, event.key === 'ArrowUp' ? 1 : -1);
+          input.select();
+        }
+      });
+      const up = iconButton('up', '增加' + part.label);
+      const down = iconButton('down', '减少' + part.label);
+      up.addEventListener('click', () => stepObservationTime(part.unit, 1));
+      down.addEventListener('click', () => stepObservationTime(part.unit, -1));
+      segment.append(up, input, down);
+      timeFields.append(segment);
     });
-    const up = iconButton('up', '增加' + part.label);
-    const down = iconButton('down', '减少' + part.label);
-    up.addEventListener('click', () => stepObservationTime(part.unit, 1));
-    down.addEventListener('click', () => stepObservationTime(part.unit, -1));
-    segment.append(up, input, down);
-    timeFields.append(segment);
-  });
-  timeSteps.setAttribute('role', 'group');
-  timeSteps.setAttribute('aria-label', '时间步长');
-  const nowButton = toolIcon('sync-now', 'clock', '此刻');
-  nowButton.classList.remove('icon');
-  for (const step of ['-1w', '-1d', '-1h', null, '+1h', '+1d', '+1w']) {
-    if (!step) {
-      timeSteps.append(nowButton);
-      continue;
+    timeSteps.setAttribute('role', 'group');
+    timeSteps.setAttribute('aria-label', '时间步长');
+    nowButton.classList.remove('icon');
+    for (const step of ['-1w', '-1d', '-1h', '-1m', null, '+1m', '+1h', '+1d', '+1w']) {
+      if (!step) {
+        timeSteps.append(nowButton);
+        continue;
+      }
+      const button = element('button', 'ghost', step.replace('-', '−'));
+      const unit = {w: '周', d: '天', h: '小时', m: '分钟'}[step.slice(-1)];
+      button.title = (step.startsWith('-') ? '往前' : '往后') + '一' + unit;
+      button.setAttribute('aria-label', button.title);
+      button.type = 'button';
+      button.addEventListener('click', () => stepObservationTime(step.slice(-1), Number(step.slice(0, -1))));
+      timeSteps.append(button);
     }
-    const button = element('button', 'ghost', step);
-    button.type = 'button';
-    button.addEventListener('click', () => stepObservationTime(step.slice(-1), Number(step.slice(0, -1))));
-    timeSteps.append(button);
+    editor.append(timeFields, timeSteps);
   }
+  const clockEditor = element('div', 'workspace-clock-editor');
+  clockEditor.id = 'workspace-clock-editor';
+  const floatingNow = iconButton('clock', '此刻');
+  floatingNow.addEventListener('click', syncDeviceTime);
+  buildClock(clockEditor, floatingNow);
   when.addEventListener('observation-time-changed', syncTimeParts);
+  when.addEventListener('input', syncTimeParts);
+  when.addEventListener('change', syncTimeParts);
   syncTimeParts();
-  timeDock.append(timeFields, timeSteps, when);
+  timeDock.append(clockEditor, clockToggle);
   const timeHome = element('div', 'workspace-time-home');
   timeHome.append(timeDock);
   diskHud.append(timeHome);
   const restoreTime = installToolbarDrag(timeDock, '时间栏');
   const smallFloats = [restoreTime, installToolbarDrag(toolbar, '操作栏'), installToolbarDrag(statusPanel, '状态栏')];
+
+  function expandClock(open) {
+    clockEditor.hidden = !open;
+    timeDock.classList.toggle('workspace-clock-mini', !open);
+    clockToggle.setAttribute('aria-expanded', String(open));
+    icon(clockToggle, open ? 'down' : 'up', open ? '折叠时间栏' : '展开时间栏');
+    if (!open) clockToggle.prepend(timeFace);
+  }
+  clockToggle.addEventListener('click', () => expandClock(clockEditor.hidden));
+  timeDock.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !clockEditor.hidden) {
+      event.stopPropagation();
+      clockToggle.focus({preventScroll: true});
+      expandClock(false);
+    }
+  });
+  expandClock(true);
 
   function installToolbarDrag(panel, name) {
     const grip = iconButton('grip', '拖动' + name + '，双击归位');
@@ -895,10 +1033,12 @@
       if (!panel.classList.contains('workspace-toolbar-floating')) {
         if (Math.hypot(dx, dy) < 4) return;
         // Retain the slot and capture when moving the existing control to the overlay.
-        anchor.style.height = move.rect.height + 'px';
-        anchor.style.width = move.rect.width + 'px';
-        anchor.style.display = 'block';
-        panel.style.width = move.rect.width + 'px';
+        if (panel !== timeDock) {
+          anchor.style.height = move.rect.height + 'px';
+          anchor.style.width = move.rect.width + 'px';
+          anchor.style.display = 'block';
+          panel.style.width = move.rect.width + 'px';
+        }
         controlsLayer.append(panel);
         panel.classList.add('workspace-toolbar-floating');
         grip.setPointerCapture(event.pointerId);
@@ -915,20 +1055,44 @@
         resetPosition();
       }
     });
-    window.addEventListener('resize', () => {
+    const keepVisible = () => {
       if (panel.classList.contains('workspace-toolbar-floating')) {
         const {left, top} = panel.getBoundingClientRect();
         place(left, top);
       }
-    });
+    };
+    window.addEventListener('resize', keepVisible);
+    if (panel === timeDock) new ResizeObserver(keepVisible).observe(panel);
     return resetPosition;
   }
   timeRow.remove();
   const observerBody = element('div', 'workspace-observer-body');
-  observerBody.append(coordinates, observer.querySelector('.settings-row'));
+  const display = element('div', 'workspace-display');
+  display.setAttribute('role', 'group');
+  display.setAttribute('aria-label', '月面显示');
+  diameter.setAttribute('aria-label', '视直径修正');
+  diameter.title = '视直径修正 · ' + diameter.title;
+  halo.setAttribute('aria-label', '光晕');
+  display.append(earthshine, halo, diameter);
+  const skyToggle = toolIcon('disk-sky-angle', 'sky', '模拟真实天空');
+  const skyGroup = element('div', 'workspace-simulation-pair');
+  skyGroup.setAttribute('role', 'group');
+  skyGroup.setAttribute('aria-label', '真实天空');
+  skyGroup.append(skyToggle, toolIcon('disk-sky-settings', 'skySettings', '天空设置'));
+  display.append(skyGroup, eclipseGroup);
+  display.append(toolIcon('occultation-track', 'occultation', '掩星轨迹'));
+  diskTitle.append(display, observationTools);
+  const timeLabel = element('label', 'workspace-time-label', '观测时间');
+  timeLabel.htmlFor = 'when';
+  observerBody.append(coordinates, timeLabel, leftClock, observer.querySelector('.settings-row'));
   observer.append(observerBody);
 
   const lunar = left.querySelector('.group.grow');
+  const moonHeading = lunar.querySelector('.moon-head');
+  const moonSettings = cornerPopup('sliders', '升落与中天设置', byId('moon-rise-set-settings'),
+    moonHeading, {beside: 'right'});
+  moonSettings.id = 'moon-settings-button';
+  moonHeading.append(moonSettings);
   const moonInfo = byId('moon-info');
   const lunarBody = element('div', 'workspace-lunar-body');
   const riseSet = element('dl', 'readout workspace-rise-set');
@@ -1151,13 +1315,13 @@
   installPanel('disk', '全月面', disk, diskTitle);
   const diskTitleActions = element('div', 'workspace-disk-title-actions');
   const diskPanelActions = diskTitle.querySelector('.workspace-panel-actions');
-  diskTitleActions.append(cameraTools, diskPanelActions);
+  diskTitleActions.append(measureButton, cameraTools, diskPanelActions);
   diskTitle.append(diskTitleActions);
-  installTitleOverflow(diskTitle, 'disk', hasTouch ? 655 : 625,
-    [panTool, previewSettingsButton, diskSaveButton, cameraTools, diskPanelActions], hasTouch ? [touchNew] : []);
+  installTitleOverflow(diskTitle, 'disk', hasTouch ? 1090 : 940,
+    [panTool, cameraTools, diskPanelActions], hasTouch ? [touchNew] : []);
   const compactPreviews = [
     installPanel('live', '实时特写', live, liveTitle, {permanentFloat: true}),
-    installPanel('result', '模拟图像', result, resultTitle, {permanentFloat: true}),
+    installPanel('result', '高分辨率模拟', result, resultTitle, {permanentFloat: true}),
   ];
   installPanel('events', '事件预报', byId('proc-panel-side'), panelHeader(byId('proc-panel-side'), byId('proc-tabs')));
   const annotationPanels = [
@@ -1169,7 +1333,17 @@
   const defaultOrder = [...panels.values()];
   const compactViews = element('div', 'workspace-compact-views');
   compactViews.hidden = true;
-  events.prepend(compactViews);
+  events.append(compactViews);
+  const forecast = panels.get('events');
+  const taskTabs = byId('proc-tabs');
+  taskTabs.setAttribute('role', 'group');
+  taskTabs.setAttribute('aria-label', '工作栏');
+  const previewTab = element('button', 'tab', '选区模拟');
+  forecast.syncTabs = syncTaskTabs;
+  previewTab.type = 'button';
+  previewTab.setAttribute('aria-controls', 'workspace-previews');
+  compactViews.id = 'workspace-previews';
+  taskTabs.prepend(previewTab);
   let compactState = null;
 
   for (const item of compactPreviews) {
@@ -1204,43 +1378,62 @@
     }
   }
 
+  // Keep the original task buttons and their handlers, including lazy loading.
+  // When the tasks are moved to a different dock they work independently again.
+  function syncTaskTabs() {
+    const shared = compactState && forecast.panel.parentElement === events
+      && compactViews.childElementCount > 0;
+    // Restoring a saved dock appends its panels after the preview container.
+    if (shared && forecast.panel.nextElementSibling !== compactViews) forecast.panel.after(compactViews);
+    const previewing = shared && forecast.collapsed;
+    previewTab.hidden = !shared;
+    // In the shared dock the four tabs already choose what fills the column.
+    forecast.fold.hidden = !!shared;
+    previewTab.setAttribute('aria-pressed', String(!!previewing));
+    compactViews.hidden = !compactState || (shared && !previewing);
+    for (const tab of taskTabs.querySelectorAll('[data-proc]')) {
+      tab.setAttribute('aria-controls', 'proc-' + tab.dataset.proc);
+      tab.setAttribute('aria-pressed', String(!previewing && tab.dataset.proc === (state.procTab || 'events')));
+    }
+  }
+
+  function showPreviews() {
+    if (previewTab.hidden || forecast.collapsed) return;
+    forecast.collapsed = true;
+    paintPanel(forecast);
+    requestAnimationFrame(fitAll);
+  }
+  previewTab.addEventListener('click', showPreviews);
+  byId('generate').addEventListener('click', showPreviews);
+  for (const tab of taskTabs.querySelectorAll('[data-proc]')) {
+    tab.addEventListener('click', () => {
+      forecast.collapsed = false;
+      paintPanel(forecast);
+    });
+  }
+
   function setSimpleMode(enabled) {
     if (enabled === Boolean(compactState)) return;
-    const forecast = panels.get('events');
     closeMenu();
     closePopup();
     if (enabled) {
-      compactState = {
-        labels: !annotationTools.hidden,
-        details: lunarDetails.open,
-        forecast: forecast.collapsed,
-        detached: new Set(),
-      };
-      setAnnotationToolbarExpanded(false);
-      lunarDetails.open = false;
-      forecast.collapsed = true;
-      compactViews.hidden = false;
+      compactState = {forecast: forecast.collapsed, detached: new Set()};
+      if (forecast.panel.parentElement === events) forecast.collapsed = true;
       syncCompactPreviews();
-      restoreTime();
-      scene.append(timeHome);
     } else {
-      const previous = compactState;
+      forecast.collapsed = compactState.forecast;
       compactState = null;
       placePagePreviews();
       for (const item of compactPreviews) paintPanel(item);
-      setAnnotationToolbarExpanded(previous.labels);
-      lunarDetails.open = previous.details;
-      forecast.collapsed = previous.forecast;
-      compactViews.hidden = true;
       layout.classList.remove('workspace-previews-docked');
-      restoreTime();
-      diskHud.append(timeHome);
     }
     layout.classList.toggle('workspace-simple-mode', enabled);
     simple.setAttribute('aria-pressed', String(enabled));
+    simple.title = enabled ? '将实时特写和模拟结果移到浮窗' : '将实时特写和模拟结果停靠到右栏';
     paintPanel(forecast);
     requestAnimationFrame(() => { placeDefaultFloats(); fitAll(); centreDisk(); });
   }
+
   function compactDockAvailable() {
     return !(window.innerWidth > 1100 && rightIsHidden() && byId('col-right').contains(events));
   }
@@ -1266,6 +1459,7 @@
   }
 
   function updateCompactFloatAnchors() {
+    syncTaskTabs();
     layout.classList.toggle('workspace-previews-docked',
       compactPreviews.every(item => item.panel.parentElement === compactViews || item.placed));
   }
@@ -1285,6 +1479,7 @@
   layout.after(menuLayer);
 
   function paintPanel(item) {
+    item.syncTabs?.();
     const floating = item.panel.parentElement === floatingLayer(item);
     item.panel.classList.toggle('workspace-collapsed', !!item.collapsed);
     item.panel.classList.toggle('workspace-floating', floating);
@@ -1297,7 +1492,7 @@
     if (item.compactToggle) {
       item.compactToggle.hidden = !compactState || !compactDockAvailable();
       icon(item.compactToggle, floating ? 'dock' : 'float',
-        (floating ? '放回简洁模式侧栏：' : '浮动') + item.label);
+        (floating ? '放回工作栏：' : '浮动') + item.label);
     }
     item.front.hidden = !floating;
     item.front.title = (item.onTop ? '取消置顶' : '置顶') + item.label;
@@ -1396,7 +1591,7 @@
     const visible = annotationPanels.filter(item => !item.panel.hidden);
     const following = visible.filter(item => !item.placed);
     const width = following.reduce((sum, item) => sum + item.panel.offsetWidth + gap, -gap);
-    const start = Math.max(edge, Math.min(annotationControls.getBoundingClientRect().left, maxX - width));
+    const start = Math.max(edge, Math.min(toolbar.left, maxX - width));
     let x = start;
     let y = Math.max(edge, Math.min(toolbar.bottom + gap, maxY - 120));
     let rowHeight = 0;
@@ -1618,8 +1813,12 @@
       paintPanel(item);
     }
   }
-  placePagePreviews();
-  placeDefaultFloats();
+  // A previously positioned preview takes precedence over the new default.
+  if (compactPreviews.some(item => item.placed) || forecast.panel.parentElement !== events) {
+    placePagePreviews();
+    syncTaskTabs();
+    placeDefaultFloats();
+  } else setSimpleMode(true);
 
   const annotationVisibility = new MutationObserver(entries => {
     placeAnnotationFloats();
@@ -1654,7 +1853,13 @@
       if (opened) {
         opened.setOpen(false);
         opened.toggle.focus();
-      } else closeMenu(true);
+      } else if (activeMenu) closeMenu(true);
+      else if (!annotationTools.hidden && (annotationTools.contains(document.activeElement)
+          || annotationControls.contains(document.activeElement)
+          || document.activeElement === annotationFold)) {
+        setAnnotationToolbarExpanded(false);
+        annotationFold.focus();
+      }
     }
   });
   window.addEventListener('resize', () => {
@@ -1687,9 +1892,8 @@
   const overlayResize = new ResizeObserver(() => {
     const clock = timeDock.getBoundingClientRect();
     const floats = floatAnchors.getBoundingClientRect();
-    const clockOverlapsFloats = timeHome.parentElement === diskHud && clock.right + 5 > floats.left;
+    const clockOverlapsFloats = timeDock.parentElement === timeHome && clock.right + 5 > floats.left;
     scene.style.setProperty('--workspace-float-clearance', clockOverlapsFloats ? `${timeDock.offsetHeight + 12}px` : '36px');
-    scene.style.setProperty('--workspace-compact-time-clearance', `${timeDock.offsetHeight + 16}px`);
     scene.style.setProperty('--workspace-annotation-clearance',
       `${canvasTools.offsetTop + canvasTools.offsetHeight + 6}px`);
     placeAnnotationFloats();
@@ -1703,6 +1907,7 @@
     setSimpleMode(false);
     if (diskBody.dataset.touchSelection) setTouchSelection();
     smallFloats.forEach(restore => restore());
+    expandClock(true);
     closeMenu();
     closePopup();
     for (const item of popupWindows) {
@@ -1730,7 +1935,8 @@
     for (const variable of ['--w-left', '--w-right', '--w-pane-a', '--disk-w', '--raw-h']) {
       document.documentElement.style.removeProperty(variable);
     }
-    placeDefaultFloats();
+    events.append(compactViews);
+    setSimpleMode(true);
     save();
     setStatus('已恢复默认工作区布局');
   });

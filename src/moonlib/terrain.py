@@ -126,8 +126,7 @@ ENV_DEM = "MOONLIB_DEM"
 ENV_ALBEDO = "MOONLIB_ALBEDO"
 
 #: One global raster may be *chosen* rather than discovered, so the page can
-#: offer a 数据源 menu.  ``None`` means "discover": the finest raster that is
-#: already baked for the pyramid, and the finest on disk for windows.
+#: offer a 数据源 menu.  ``None`` means "discover": use the finest valid raster on disk.
 _PREFERRED_DEM: Optional[Path] = None
 
 #: A directory qualifies as a terrain directory when it holds this file.
@@ -214,6 +213,8 @@ def _terrain_search_roots(explicit: Optional[Path]) -> List[Path]:
     env_value = os.environ.get(ENV_TERRAIN_DIR)
     if env_value:
         roots.append(Path(env_value).expanduser())
+        if explicit is None:
+            return [roots[0].resolve()]
     # A checkout keeps the rasters next to the SPICE kernels; accept both the
     # kernel directory itself and its parent.
     for parent in Path(__file__).resolve().parents:
@@ -234,55 +235,6 @@ def _terrain_search_roots(explicit: Optional[Path]) -> List[Path]:
             seen.add(key)
             unique.append(resolved)
     return unique
-
-
-def _baked_dem_names(cache: Optional[Path] = None) -> List[str]:
-    """File names of the DEMs that already have a pyramid in the cache."""
-    names: List[str] = []
-    root = terrain_cache_root(cache)
-    try:
-        entries = list(root.iterdir())
-    except OSError:
-        return names
-    for entry in entries:
-        if not (entry / "manifest.json").is_file():
-            continue
-        # The cache key is ``<dem stem>-<fingerprint>``; the fingerprint has no
-        # dashes, so the last one separates the two even when the file name
-        # does.  A stale key is harmless here: open_terrain() re-bakes on a
-        # fingerprint mismatch, and this list only decides the *default*.
-        names.append(entry.name.rsplit("-", 1)[0])
-    return names
-
-
-def _prefer_baked(
-    found: Sequence[Tuple[Path, float]], cache: Optional[Path] = None
-) -> Tuple[Path, float]:
-    """The finest candidate that is already baked, else the finest candidate.
-
-    Baking a 34 GB product into an 11 GB pyramid is an hour of work, so "a finer
-    raster appeared in the directory" must not be the same event as "the app now
-    spends an hour before its first frame".  Existing pyramids win; choosing a
-    different product is an explicit act (`set_preferred_dem`, the page's
-    数据源 menu, or ``open_terrain(dem=...)``).
-    """
-    baked = set(_baked_dem_names(cache))
-    for path, km in found:
-        if path.stem in baked:
-            return path, km
-    return found[0]
-
-
-def _dem_rank(path: Path) -> Tuple[int, int]:
-    """Sort key preferring the highest-resolution ``ldem_<ppd>`` file."""
-    stem = path.stem
-    ppd = 0
-    if stem.startswith("ldem_"):
-        try:
-            ppd = int(stem.split("_", 1)[1])
-        except ValueError:
-            ppd = 0
-    return (ppd, 0 if path.suffix.lower() == ".tif" else 1)
 
 
 def find_sources(
@@ -327,18 +279,7 @@ def find_sources(
         # product while the 256 px/deg one -- the file whose whole point is to be
         # the best topography available -- sat unread beside it.
         found = global_dem_sources(search_dir)
-        if found:
-            dem_path = _prefer_baked(found)[0]
-        else:
-            dem_path = None
-            candidates: List[Path] = []
-            for root in roots:
-                candidates.extend(Path(p) for p in _glob.glob(str(root / "ldem_*.tif")))
-                candidates.extend(Path(p) for p in _glob.glob(str(root / "ldem_*.tiff")))
-                if candidates:
-                    break
-            if candidates:
-                dem_path = sorted(set(candidates), key=_dem_rank)[-1]
+        dem_path = found[0][0] if found else None
     if dem_path is None:
         searched = ", ".join(str(r) for r in roots)
         raise TerrainDataError(
@@ -453,7 +394,7 @@ class _StrippedTiff:
             self.height = self._tag(tags, 257)[0]
             self.bits = self._tag(tags, 258)[0]
             self.compression = self._tag(tags, 259)[0]
-            self.samples = self._tag(tags, 277)[0]
+            self.samples = self._tag(tags, 277)[0] if 277 in tags else 1
             rows_per_strip = self._tag(tags, 278)[0]
             self.offsets = self._tag(tags, 273)
             self.counts = self._tag(tags, 279)
@@ -1148,6 +1089,48 @@ def _build_pyramid_levels(base: np.ndarray, extra_levels: int) -> List[np.ndarra
     return levels
 
 
+def _write_dem_pyramid(directory, row_source, height, width, factor, hook):
+    """Write the same int16 levels without holding a full 512 ppd float grid.
+
+    Each band spans a power of two rows at level zero. Box reductions can
+    therefore run independently up to the point where one row remains per
+    band. Join those float rows before reducing the rest of the pyramid.
+    """
+    _ensure_dir(directory)
+    h, w = height // factor, width // factor
+    depth = _pyramid_depth(w, h)
+    split = min(7, depth)
+    band = (1 << split) * factor
+    paths = [directory / f"L{i}.npy" for i in range(depth + 1)]
+    buffers = [
+        np.lib.format.open_memmap(str(path.with_suffix(".npy.tmp")), mode="w+",
+                                  dtype=np.int16, shape=(h >> i, w >> i))
+        for i, path in enumerate(paths)
+    ]
+    try:
+        tail = []
+        for start in range(0, height, band):
+            count = min(band, height - start)
+            base = _downsample_band_stream(
+                lambda row: row_source(start + row), count, factor,
+            )
+            levels = _build_pyramid_levels(base, split)
+            for i, level in enumerate(levels[:split]):
+                offset = (start // factor) >> i
+                buffers[i][offset:offset + len(level)] = _encode_dem(level)
+            if len(levels) > split:
+                tail.append(levels[split])
+            hook(0.55 * (start + count) / height, "reading topography")
+        for i, level in enumerate(_build_pyramid_levels(np.concatenate(tail), depth - split), split):
+            buffers[i][:] = _encode_dem(level)
+        entries = [_level_entry(i, array) for i, array in enumerate(buffers)]
+    finally:
+        buffers.clear()  # close the memory maps before Windows renames the files
+    for path in paths:
+        os.replace(path.with_suffix(".npy.tmp"), path)
+    return entries
+
+
 def _area_weighted_mean(level: np.ndarray) -> float:
     """Mean over the sphere, weighting each row by its true surface area."""
     height = level.shape[0]
@@ -1289,15 +1272,12 @@ def bake_terrain_cache(
             values = _fill_nodata(values, sentinel)
         return values
 
-    coarse = _downsample_band_stream(
-        dem_rows, source_height, factor,
-        progress=lambda fraction: hook(
-            0.55 * float(fraction), "reading topography"),
-    )
-    dem_levels = _build_pyramid_levels(
-        coarse, _pyramid_depth(coarse.shape[1], coarse.shape[0])
-    )
-    del coarse
+    try:
+        dem_entries = _write_dem_pyramid(
+            target / "dem", dem_rows, source_height, source_width, factor, hook,
+        )
+    finally:
+        dem_reader.close()
     payload["dem"] = {
         "dtype": "int16",
         "unit": "km",
@@ -1305,13 +1285,8 @@ def bake_terrain_cache(
         "reference_radius_km": MOON_REFERENCE_RADIUS_KM,
         "source_detail": int(detail),
         "source_shape": [source_height, source_width],
-        "levels": [
-            _level_entry(index, level, _encode_dem)
-            for index, level in enumerate(dem_levels)
-        ],
+        "levels": dem_entries,
     }
-    _write_levels(target / "dem", dem_levels, encoder=_encode_dem)
-    del dem_levels
     hook(0.55, "reading colour mosaic")
 
     if include_albedo and sources.albedo_path is not None:
@@ -3167,22 +3142,9 @@ def is_global_dem_raster(path: Path) -> bool:
     picker, for example) without searching the rest of the disk.
     """
     path = Path(path)
-    if not path.is_file() or path.suffix.lower() not in (".tif", ".tiff"):
-        return False
-    if path.with_name(path.name + ".incomplete").exists():
-        return False
-    try:
-        reader = _StrippedTiff(path, allow_compressed=True)
-    except TerrainDataError:
-        return False
-    try:
-        return (
-            reader.samples == 1
-            and reader.width >= 360
-            and reader.height * 2 == reader.width
-        )
-    finally:
-        reader.close()
+    return path.suffix.lower() in (".tif", ".tiff") and bool(
+        _measure_global_raster(path, whole_sphere=True)
+    )
 
 
 def discover_dem_sources(
@@ -3199,25 +3161,7 @@ def discover_dem_sources(
         if not base.is_dir():
             continue
         for path in sorted(base.glob("*.tif")) + sorted(base.glob("*.tiff")):
-            # A multi-gigabyte mosaic is written in place and takes a while.  Its
-            # writer drops a ``<name>.incomplete`` sentinel until the raster is
-            # whole, so the page cannot offer a half-downloaded product as a
-            # data source -- nor can a render cut a window from one.
-            if path.with_name(path.name + ".incomplete").exists():
-                continue
-            try:
-                reader = _StrippedTiff(path, allow_compressed=True)
-            except TerrainDataError:
-                continue
-            try:
-                if reader.width < 360 or reader.samples != 1:
-                    continue  # not a single-band global raster
-                if reader.height * 2 != reader.width:
-                    continue  # not equirectangular on a full sphere
-                km = math.radians(360.0 / reader.width) * MOON_REFERENCE_RADIUS_KM
-            finally:
-                reader.close()
-            found.append((path, km))
+            found.extend(_measure_global_raster(path, whole_sphere=True))
     found.sort(key=lambda item: item[1])
     return found
 
@@ -3270,17 +3214,26 @@ def _measure_global_raster(
     if path.with_name(path.name + ".incomplete").exists():
         return []  # a mosaic that is still being written
     try:
-        reader = _StrippedTiff(path, allow_compressed=True)
-    except TerrainDataError:
+        reader = _StrippedTiff(path)
+        try:
+            if reader.samples != 1 or reader.width < 2 or reader.height < 2:
+                return []
+            if whole_sphere:
+                if reader.width < 360 or reader.height * 2 != reader.width:
+                    return []
+                # A partially copied file or a colour texture must not win
+                # automatic selection merely because it has more pixels.
+                _dem_scale(reader, path)
+                last = reader.height - 1
+                end = (reader.offsets[last // reader.rows_per_strip]
+                       + (last % reader.rows_per_strip + 1) * reader.row_bytes)
+                if end > path.stat().st_size:
+                    return []
+            km = math.radians(360.0 / reader.width) * MOON_REFERENCE_RADIUS_KM
+        finally:
+            reader.close()
+    except (TerrainDataError, OSError, ValueError, IndexError, struct.error):
         return []
-    try:
-        if reader.samples != 1 or reader.width < 2 or reader.height < 2:
-            return []
-        if whole_sphere and (reader.width < 360 or reader.height * 2 != reader.width):
-            return []
-        km = math.radians(360.0 / reader.width) * MOON_REFERENCE_RADIUS_KM
-    finally:
-        reader.close()
     return [(path, km)]
 
 

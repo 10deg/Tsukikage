@@ -88,6 +88,11 @@ class El {
   get innerHTML() { return ''; }
   set innerHTML(_value) { this.children = []; }
 
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this);
+    this.parent = null;
+  }
+
   appendChild(child) {
     return this.insertBefore(child, null);
   }
@@ -257,10 +262,18 @@ const LIGHTING = {
 
 const fetchCalls = [];
 const fetchBodies = [];
+let heldRasterSignals = null;
 const historyWrites = [];
 const localStore = new Map();
 function fakeFetch(url, options) {
   fetchCalls.push(String(url));
+  if (/^\/api\/map\/(tile|overlay)\/\d+\//.test(url)) {
+    if (heldRasterSignals) {
+      heldRasterSignals.push(options.signal);
+      return new Promise((_, reject) => options.signal.addEventListener('abort', reject, {once: true}));
+    }
+    return Promise.resolve({ok: true, blob: async () => url});
+  }
   if (options && options.body) {
     try {
       fetchBodies.push({ url: String(url), body: JSON.parse(options.body) });
@@ -355,6 +368,8 @@ const sandbox = {
   history: { replaceState(...args) { historyWrites.push(args); } },
   ResizeObserver: class { observe() {} disconnect() {} },
   Image: FakeImage,
+  AbortController,
+  URL: {createObjectURL: source => source, revokeObjectURL() {}},
   URLSearchParams,
   fetch: fakeFetch,
   setTimeout,
@@ -366,7 +381,7 @@ sandbox.window.document = sandbox.document;
 sandbox.globalThis = sandbox;
 
 const source = fs.readFileSync(path.join(__dirname, 'map', 'map.js'), 'utf8')
-  + '\n;globalThis.__t = { state, zoomBy, fitView, lightingWhen, nudgeLighting, '
+  + '\n;globalThis.__t = { state, render, zoomBy, fitView, lightingWhen, nudgeLighting, '
   + 'terminatorPoints, readMarks, syncMarkChips, setAllLayers, featureRimSegments, '
   + 'applyLightingSoon, loadLayers, resizeCanvas, moonToPhoto, photoToSphere, drawPhotoOverlay, movePhoto, orderedPhotos, setRightTab, screenToLonLat, lonlatToScreen, filteredPhotos, reorderPhoto, rebuildPhotoList, featureAt, clampCenter, addManualMarkAt, manualAt, clearManualMarks, labelAvoidanceEnabled, densityIsMax, setMapFullscreen, graticuleStep, selectPhoto, drawGraticule, labelTier, paintGlobeBase, globeRadius, globeBasis, placeFeatureLabel, layoutFeatureLabel, paintFeatureLabel, drawFeatures, featureName, searchName, refreshFeatures, viewZoom, globeFeatureBounds, projectionSourceWindow, measure, setMapMeasure, measureDistanceKm, measureText, measureCirclePoint, measureLinePoint, measureScreen, formatCoord, projectOutlineSegments, drawFeatureOutline, textAlongPath, selectedTextHit, beginTextDrag, textDragMove, textTrackKey, selectFeature, textFollowFeature, densityGateSet, densityPasses, drawFeatureMarker, graticuleParallels, labelColourFor, labelTextColourFor, labelFontFor, visibleOutlineAnchor, transferViewBetweenProjections, overlayQuery, tileQuery, applyMapEphemeris };';
 vm.createContext(sandbox);
@@ -385,20 +400,19 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   console.log('');
   console.log('the class switches sit in the expanded settings');
   {
-    const topBar = html.slice(html.indexOf('id="map-label-bar"'),
-      html.indexOf('id="annot-detail"'));
-    const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'));
-    check('the annotation controls are in the top header',
-      /id="labels-toggle"/.test(header) && /id="map-label-options-toggle"/.test(header));
-    check('density and reset stay outside the annotation settings',
-      /id="label-density"[\s\S]*?id="map-label-reset"/.test(topBar));
+    const topBar = html.slice(html.indexOf('id="map-header"'), html.indexOf('id="annot-detail"'));
+    const header = html.slice(html.indexOf('id="map-header"'), html.indexOf('id="map-stage"'));
+    check('search and the annotation switch share the map toolbar',
+      /id="search-input"[\s\S]*?id="labels-toggle"[\s\S]*?id="map-label-options-toggle"/.test(topBar));
+    check('density and reset sit inside the annotation disclosure',
+      !topBar.includes('id="label-density"') && /id="label-density"[\s\S]*?id="map-label-reset"/.test(header));
     check('全选/全不选 left the top line',
       !/classes-all|classes-none/.test(topBar));
     check('the annotation settings use one triangle disclosure',
       dom.byId['map-label-options-toggle'].classList.contains('caret')
       && dom.byId['annot-detail'].querySelectorAll('[data-map-fold]').length === 0);
     check('全选/全不选 are beside the visible class chips',
-      dom.byId['map-label-classes'].children[0] === dom.byId['label-classes']
+      dom.byId['label-classes'].parentElement.parentElement === dom.byId['map-label-classes']
       && dom.byId['classes-all'].parentElement === dom.byId['classes-none'].parentElement);
   }
   const chips = dom.byId['label-classes'].querySelectorAll('.cls-chip');
@@ -428,6 +442,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     chip.fire('click');
     check('and back to 开', mode() === 'on'
       && chip.dataset.state === 'on', chip.dataset.state);
+    chip.fire('keydown', {key: 'Enter'});
+    check('keyboard activation announces emphasis', mode() === 'emphasis'
+      && chip.getAttribute('aria-label').includes('强调') && chip.tabIndex === 0);
+    chip.fire('keydown', {key: ' '});
+    check('space switches a highlighted class off', mode() === 'off'
+      && chip.getAttribute('aria-pressed') === 'false');
+    chip.fire('keydown', {key: 'Enter'});
   }
   check('the moon readout starts folded to its basic rows',
     dom.byId['map-moon-extra'].hidden === true
@@ -440,18 +461,22 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check('display has base brightness, shadow bias and earthshine controls',
     ['base-brightness', 'shadow-bias', 'earthshine-on']
       .every((id) => Boolean(dom.byId[id])));
-  check('projection is the first, emphasized display field',
-    dom.byId['map-display'].children[0] === dom.byId['projection'].parentElement
+  check('light direction precedes projection and stays visible when disabled',
+    dom.byId['map-display'].children[0] === dom.byId['low-sun-direction-row']
+    && !dom.byId['low-sun-direction-row'].hidden && dom.byId['low-sun-direction'].disabled
+    && dom.byId['map-display'].children[1] === dom.byId['projection'].parentElement
     && dom.byId['projection'].parentElement.classList.contains('projection-field'));
   check('they start at 1, 0 and on',
     T.state.brightness === 1 && T.state.shadowBias === 0
     && T.state.earthshine === true);
   dom.byId['base-brightness'].value = '1.5';
   dom.byId['base-brightness'].fire('input');
+  check('brightness has a percent readout', dom.byId['base-brightness-value'].textContent === '150%');
   check('base brightness reaches the canvas state',
     T.state.brightness === 1.5, String(T.state.brightness));
   dom.byId['shadow-bias'].value = '0.12';
   dom.byId['shadow-bias'].fire('input');
+  check('the shadow readout updates', dom.byId['shadow-bias-value'].textContent === '0.12');
   check('shadow bias reaches the canvas state',
     T.state.shadowBias === 0.12, String(T.state.shadowBias));
   check('base brightness can go brighter than the old 180% ceiling',
@@ -480,10 +505,12 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const previous = controls.map((input) => input.checked);
     lowSun.checked = true;
     lowSun.fire('change');
+    check('low-angle light enables direction', !dom.byId['low-sun-direction'].disabled);
     check('low-angle light disables and clears the incompatible switches',
       T.state.lowSunStatic && controls.every((input) => input.disabled && !input.checked));
     lowSun.checked = false;
     lowSun.fire('change');
+    check('direction stays visible outside low-angle light', !dom.byId['low-sun-direction-row'].hidden && dom.byId['low-sun-direction'].disabled);
     check('leaving low-angle light restores the prior selections',
       controls.every((input, index) => !input.disabled && input.checked === previous[index]));
   }
@@ -521,6 +548,38 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       Math.abs(T.state.centerLon - 31.4) < 1e-9 &&
       Math.abs(T.state.centerLat - 8.5) < 1e-9,
       `${T.state.centerLon}, ${T.state.centerLat}`);
+    const input = dom.byId['search-input'];
+    const results = dom.byId['search-results'];
+    input.value = '静';
+    input.fire('input');
+    input.fire('keydown', {key: 'Escape'});
+    await wait(220);
+    check('Escape cancels a pending suggestion', results.hidden);
+    const pending = [];
+    sandbox.fetch = (url, options) => String(url).startsWith('/api/map/search')
+      ? new Promise(resolve => pending.push(name => resolve({
+          ok: true, json: async () => ({results: [{name, name_zh: name, lon: 0, lat: 0}]}),
+        })))
+      : fakeFetch(url, options);
+    dom.byId['search-form'].fire('submit');
+    input.value = '雨海';
+    dom.byId['search-form'].fire('submit');
+    pending[1]('雨海');
+    await wait(0);
+    pending[0]('静海');
+    await wait(0);
+    check('an older query cannot replace the current matches',
+      !results.hidden && results.children[0].children[0].textContent.includes('雨海'));
+    dom.byId['search-form'].fire('submit');
+    input.value = '';
+    input.fire('input');
+    pending[2]('雨海');
+    await wait(0);
+    check('clearing the field also dismisses a response still in flight', results.hidden);
+    sandbox.fetch = fakeFetch;
+    check('the inspector and header agree on view magnification',
+      dom.byId['zoom-label'].textContent &&
+      dom.byId['zoom-label'].textContent === dom.byId['fact-zoom'].textContent);
   }
 
   console.log('');
@@ -570,6 +629,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     dom.byId['labels-toggle'].getAttribute('aria-pressed') === 'false');
   dom.byId['labels-toggle'].fire('click');
   check('and opens them again', T.state.labels === true);
+  check('first enable also reveals all three independent windows',
+    ['annot-detail', 'map-label-appearance', 'map-label-classes', 'mark-bar'].every(id => !dom.byId[id].hidden));
+  dom.byId['annot-detail-fold'].fire('click');
   const marksAll = dom.byId['marks-all'];
   const markInputs = dom.document.querySelectorAll('.mark-chip input');
   marksAll.fire('click');
@@ -641,23 +703,48 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const annotationToggle = dom.byId['map-label-options-toggle'];
     const foldFor = (id) => dom.document.querySelectorAll('[data-map-fold]').find(
       (button) => button.getAttribute('aria-controls') === id);
-    check('five titled windows share a desktop left dock',
-      left.children.length === 5 && left.children.every((child) => child.dataset.mapWindow === 'left')
+    check('three control panels on the left and Moon info above selection on the right',
+      left.children.length === 4 && right.children[0] === dom.byId['map-window-moon']
+      && right.children[1] === dom.byId['map-window-info']
       && !left.hidden && !right.hidden && annotation.hidden);
+
+    const profile = dom.byId['measure-settings'], profileButton = dom.byId['measure-options'];
+    profileButton.fire('click');
+    check('profile settings open under the navigation tools',
+      profile.parentElement === dom.byId['measure-home'] && !profile.hidden);
+    const dragWindow = (handle, dx, dy) => {
+      handle.fire('pointerdown', {button: 0, pointerId: 9, clientX: 10, clientY: 10});
+      shell.fire('pointermove', {pointerId: 9, clientX: 10 + dx, clientY: 10 + dy});
+      shell.fire('pointerup', {pointerId: 9});
+    };
+    profile.getBoundingClientRect = () => ({left: 10, top: 45, width: 230, height: 150});
+    profile.offsetWidth = 230;
+    profile.offsetHeight = 150;
+    floating.clientWidth = 1200;
+    floating.clientHeight = 800;
+    dragWindow(dom.byId['measure-settings-head'], 60, 50);
+    check('dragging the profile header floats the settings',
+      profile.parentElement === floating && profile.style.left === '70px');
+    dragWindow(profile.querySelector('.map-window-resize'), 50, 40);
+    check('the corner grip resizes both axes', profile.style.width === '280px' && profile.style.height === '190px');
+    dom.byId['measure-close'].fire('click');
+    profileButton.fire('click');
+    check('profile settings reopen at the button with the last size',
+      profile.parentElement === dom.byId['measure-home'] && !profile.hidden && profile.style.width === '280px');
+    dom.byId['measure-close'].fire('click');
 
     const observer = dom.byId['map-window-observer'];
     foldFor('map-observer').fire('click');
     check('folding one window leaves the other windows expanded',
-      dom.byId['map-observer'].hidden && !dom.byId['map-display'].hidden && !dom.byId['mark-bar'].hidden);
+      dom.byId['map-observer'].hidden && !dom.byId['map-display'].hidden && !dom.byId['map-moon-body'].hidden);
     floating.appendChild(observer);
     dom.byId['map-window-observer-reset'].fire('click');
     check('window reset restores dock, order and default expansion',
-      left.children[0] === observer && !dom.byId['map-observer'].hidden);
+      left.children[1] === observer && !dom.byId['map-observer'].hidden);
 
     const overlay = dom.byId['overlay-toggle'];
     const overlayOptions = foldFor('overlay-options');
-    overlayOptions.fire('click');
-    check('overlay settings can be opened while the layer is off',
+    check('overlay settings are open by default while the layer is off',
       !T.state.overlayOn && !dom.byId['overlay-options'].hidden);
     overlay.fire('click');
     check('the overlay header switch enables the layer and expands the settings',
@@ -691,7 +778,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     grip.fire('click', {detail: 0});
 
     const widthProperty = '--map-left-width';
-    const initialWidth = 260;
+    const initialWidth = 244;
     const widened = initialWidth + 60;
     left.getBoundingClientRect = () => ({ width: parseFloat(shell.style.getPropertyValue(widthProperty)) || initialWidth });
     leftDivider.fire('pointerdown', { button: 0, clientX: initialWidth, pointerId: 1 });
@@ -725,9 +812,35 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     narrowLayout.matches = false;
     narrowLayout.onchange();
     check('wide layout restores the desktop column state', !left.hidden && !right.hidden);
-    check('the single disclosure shows the format controls and class chips together',
-      !annotation.hidden && !dom.byId['map-label-classes'].hidden && !dom.byId['map-label-appearance'].hidden);
+    const modes = ['map-style-open', 'map-classes-open', 'map-geometry-open'].map(id => dom.byId[id]);
+    const panels = modes.map(button => dom.byId[button.getAttribute('aria-controls')]);
+    check('opening annotations restores all three windows',
+      !annotation.hidden && panels.every(panel => !panel.hidden));
+    for (const panel of panels) {
+      const handles = panel.querySelectorAll('.annotation-edge');
+      check(panel.id + ' exposes four edges and four corners', handles.length === 8);
+      panel.getBoundingClientRect = () => ({left: 80, top: 95, width: 278, height: 220});
+      panel.offsetWidth = 278;
+      panel.offsetHeight = 220;
+      dragWindow(handles.find(handle => handle.dataset.edge === 'nw'), -23, -15);
+      check(panel.id + ' keeps the opposite corner fixed while resizing',
+        panel.parentElement === floating && panel.style.left === '57px' && panel.style.top === '80px'
+        && panel.style.width === '301px' && panel.style.height === '235px');
+      dom.byId[panel.id + '-reset'].fire('click');
+    }
+    for (const [index, button] of modes.entries()) {
+      button.fire('click');
+      check('independent disclosure ' + button.id, panels.every((panel, n) => panel.hidden === (n <= index)));
+    }
+    modes[2].fire('click');
     annotationToggle.fire('click');
+    check('master fold also hides independent panels', panels.every(panel => panel.hidden));
+    annotationToggle.fire('click');
+    check('remember only windows left open on subsequent opens',
+      panels.every((panel, n) => panel.hidden === (n !== 2)));
+    dom.byId['mark-bar-close'].fire('click');
+    check('each window can close itself', panels.every(panel => panel.hidden) && !annotation.hidden);
+    dom.byId['annot-detail-fold'].fire('click');
     check('folding the settings leaves the annotation switch on', annotation.hidden && T.state.labels);
   }
 
@@ -870,6 +983,10 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   sandbox.document.getElementById('surface-texture').fire('change');
   sandbox.document.getElementById('map-contrast').value = '1.5';
   sandbox.document.getElementById('map-contrast').fire('input');
+  check('contrast limits and readout match accepted tile values',
+    dom.byId['map-contrast'].getAttribute('min') === '0.5' &&
+    dom.byId['map-contrast'].getAttribute('max') === '2' &&
+    dom.byId['map-contrast-value'].textContent === '1.50');
   check('对比度 is part of the tile request', /contrast=1\.50/.test(T.tileQuery()),
     T.tileQuery());
   sandbox.document.getElementById('low-sun-static').checked = true;
@@ -900,7 +1017,11 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       toggle.tagName === 'BUTTON' && !pressed(toggle));
     check('both layer buttons reflect a hidden overlay',
       !pressed(contours) && !pressed(colors));
+    const lowSun = dom.byId['low-sun-static'];
+    const priorLight = ['light-on','earthshine-on','surface-texture'].map(id => dom.byId[id].checked);
     contours.fire('click');
+    check('direct overlay activation borrows low-angle lighting',
+      lowSun.checked && T.state.lowSunStatic && !T.state.surfaceTexture);
     check('the contour button can show its layer directly',
       T.state.overlayOn && pressed(contours) && !pressed(colors)
       && new URLSearchParams(T.overlayQuery()).get('alpha') === '0');
@@ -930,6 +1051,16 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         && !dom.byId['overlay-options'].hidden);
     }
     toggle.fire('click');
+    check('turning the overlay off restores the original light and texture switches',
+      !lowSun.checked && !T.state.lowSunStatic && !lowSun.disabled
+      && ['light-on','earthshine-on','surface-texture'].every((id,i) => dom.byId[id].checked === priorLight[i]));
+    lowSun.checked = true;
+    lowSun.fire('change');
+    toggle.fire('click');
+    toggle.fire('click');
+    check('an already active low-angle mode survives the overlay', lowSun.checked && !lowSun.disabled);
+    lowSun.checked = false;
+    lowSun.fire('change');
     check('turning it off hides the options', !T.state.overlayOn && dom.byId['overlay-options'].hidden);
     sandbox.document.getElementById('projection').value = 'equirect';
     sandbox.document.getElementById('projection').fire('change');
@@ -1500,6 +1631,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('Status and Origin starts collapsed', !!metaHeading
       && metaHeading.textContent === 'Status and Origin'
       && !!metaList && metaList.hidden === true);
+    const labels = metaList.children.filter(node => node.tagName === 'DT').map(node => node.textContent);
+    check('metadata with a value in the first row survives and empty fields are omitted',
+      labels.includes('Approval Status') && !labels.includes('Approval Date') && labels.includes('Updated'));
     metaHeading.fire('click');
     check('Status and Origin expands on click', metaList.hidden === false);
     T.selectFeature(null);
@@ -1671,11 +1805,11 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('全屏 hides the chrome and shows the exit control',
       T.state.fullscreen === true
       && dom.document.body.classes.has('map-fullscreen')
-      && dom.byId['map-exit-fullscreen'].hidden === false);
+      && !dom.byId['map-exit-fullscreen'] && dom.byId['map-fullscreen'].getAttribute('aria-pressed') === 'true');
     T.setMapFullscreen(false);
     check('退出全屏 puts the page back', T.state.fullscreen === false
       && !dom.document.body.classes.has('map-fullscreen')
-      && dom.byId['map-exit-fullscreen'].hidden === true);
+      && dom.byId['map-fullscreen'].getAttribute('aria-pressed') === 'false');
   }
 
   console.log('');
@@ -1806,6 +1940,39 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     T.state.labelColour = savedColour;
   }
 
+  {
+    const saved = {...T.state};
+    Object.assign(T.state, {projection: 'equirect', centerLon: -93, centerLat: -19.5,
+      zoom: 8, scale: 1, active: new Set(['mons']), density: {mons: 0.3}, labels: true,
+      layers: {...saved.layers, feature_classes: ['mons']}});
+    const left = T.screenToLonLat(-15, T.state.height / 2);
+    const right = T.screenToLonLat(T.state.width + 15, T.state.height / 2);
+    const rook = { class: 'mons', name_en: 'Montes Rook', name_zh: '鲁克山脉',
+      lon: -94.95, lat: -19.49, diameter_km: 682,
+      outline: { kind: 'line', path: [[left.lon, left.lat], [right.lon, right.lat]] } };
+    const cordillera = { class: 'mons', name_en: 'Montes Cordillera', name_zh: '科迪勒拉山脉',
+      lon: -79.5, lat: -17, diameter_km: 964 };
+    T.state.features = [cordillera, rook];
+    check('at high zoom the visible part of Montes Rook can anchor its label between two offscreen vertices',
+      !!T.visibleOutlineAnchor(rook, 0));
+    T.drawFeatures();
+    check('Montes Rook stays labelled at 30% beside a larger offscreen formation',
+      T.state.labelHits.some(hit => hit.feature === rook));
+
+    const lower = T.screenToLonLat(T.state.width / 2, T.state.height * 0.72);
+    const beyond = T.screenToLonLat(T.state.width / 2, T.state.height * 1.25);
+    cordillera.outline = {kind: 'line', path: [[lower.lon, lower.lat], [beyond.lon, beyond.lat]]};
+    T.state.textFollow = true;
+    T.drawFeatures();
+    check('both broad mountain ranges stay labelled at 30% when their outlines share the view',
+      T.state.labelHits.some(hit => hit.feature === rook)
+      && T.state.labelHits.some(hit => hit.feature === cordillera));
+    const hit = T.state.labelHits.find(item => item.feature === cordillera);
+    check('text following a partially visible path stays inside the viewport',
+      Boolean(hit && hit.top >= 0 && hit.bottom <= T.state.height));
+    Object.assign(T.state, saved);
+  }
+
   console.log('');
   console.log('manual anchors live on the map');
   {
@@ -1837,8 +2004,11 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('the anchor can be hit-tested',
       Boolean(item) && T.manualAt(item.x, item.y) === item,
       JSON.stringify(T.state.manualLayout));
+    check('manual marks open selection and enable the clear button',
+      T.state.selectedMark === mark && dom.byId['tab-selection'].getAttribute('aria-pressed') === 'true'
+      && !dom.byId['manual-clear'].disabled);
     T.clearManualMarks();
-    check('清空手动标记 removes them', T.state.manualMarks.length === 0);
+    check('清空手动标记 clears the selection too', T.state.manualMarks.length === 0 && !T.state.selectedMark && dom.byId['manual-clear'].disabled);
   }
 
   console.log('');
@@ -1923,9 +2093,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   console.log('测量工具：线、圆与数值');
   {
     const button = dom.byId['map-measure'];
-    const bar = html.slice(html.indexOf('id="map-label-bar"'), html.indexOf('id="annot-detail"'));
-    check('the ruler button sits immediately after annotation reset',
-      /id="map-label-reset"[^>]*>复位<\/button>\s*<button[^>]*id="map-measure"[^>]*aria-label="测量"[^>]*>\s*<svg/.test(bar));
+    const bar = html.slice(html.indexOf('class="map-navigation'), html.indexOf('id="map-header-grip"'));
+    check('measurement precedes the zoom controls on the map',
+      /id="map-measure"[^>]*aria-label="测量"[^>]*>\s*<svg[\s\S]*?id="zoom-out"/.test(bar));
     check('fullscreen has an accessible icon button',
       /id="map-fullscreen"[^>]*aria-label="全屏"[^>]*>\s*<svg/.test(html));
     check('the density slider allows 300% and the MAX notch',
@@ -2353,6 +2523,39 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       JSON.stringify(historyWrites.at(-1)));
   }
 
+  console.log('');
+  console.log('raster requests follow the visible map');
+  {
+    heldRasterSignals = [];
+    Object.assign(T.state, {projection: 'equirect', zoom: 7, scale: 1,
+      centerLon: -100, centerLat: 0, active: new Set(['base']), overlayOn: false});
+    T.render();
+    const old = heldRasterSignals.slice();
+    T.state.centerLon = 100;
+    T.render();
+    check('rapid pans abort the previous view’s tiles and limit requests for the new view',
+      old.length > 0 && old.every(signal => signal.aborted)
+      && heldRasterSignals.filter(signal => !signal.aborted).length <= 8);
+    heldRasterSignals = null;
+    T.state.active.clear();
+    T.render();
+  }
+  console.log('');
+  console.log('the map ruler can be hidden from the measurement toolbar or the ruler');
+  {
+    const toggle = sandbox.document.getElementById('map-scale-toggle');
+    const bar = sandbox.document.getElementById('scale-bar');
+    const close = sandbox.document.getElementById('scale-close');
+    check('the ruler starts visible with its close control hidden', !bar.hidden && close.hidden);
+    bar.fire('click');
+    check('clicking the ruler reveals its close control', !close.hidden);
+    close.fire('click');
+    check('closing the ruler turns off the measurement toolbar switch',
+      bar.hidden && toggle.getAttribute('aria-pressed') === 'false');
+    toggle.fire('click');
+    check('the measurement toolbar brings the ruler back without selecting it',
+      !bar.hidden && close.hidden && toggle.getAttribute('aria-pressed') === 'true');
+  }
   console.log('');
   console.log('no unexpected exceptions');
   finish();

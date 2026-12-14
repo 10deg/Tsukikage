@@ -75,17 +75,21 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .clair_obscur import ClairObscurSpec, load_clair_obscur
+from .annotations import load_nomenclature
+from .clair_obscur import (XV_GROUP, XVL_COMPONENTS, ClairObscurSpec, clair_event_key,
+                          clair_forecast_specs, load_clair_obscur, spec_key)
 from .errors import MoonlibError
 from .frames import (az_el, body_fixed_from_j2000, direction_in_moon_frame,
-                     j2000_from_body_fixed, lunar_fixed_frame, observer_zenith)
+                     j2000_from_body_fixed, lunar_fixed_frame,
+                     observer_position_moon_frame, observer_zenith)
 from .kernels import kernel_session
 from .lunardate import chinese_lunar_date
 from .moon import geocentric_phase_angle_deg, moon_state
-from .moonview import moon_magnitude, view_geometry
+from .moonview import moon_magnitude, point_in_solar_shadow, view_geometry
 from .numerics import bisect_root, wrap_angle
 from .observer import Observer
 from .phases import PhaseKind, find_phase_events
+from .terrain import MOON_REFERENCE_RADIUS_KM, open_terrain
 from .timeutil import as_time_range, to_et, to_utc
 from . import spice
 
@@ -878,7 +882,7 @@ def _xvl_events(observer: Observer, window) -> List[MoonEvent]:
         metrics["colongitude_deg"] = _xvl_colongitude_deg(xv_best)
         if overlap > 0.0:
             title = "Lunar X/V/L"
-            l_time = to_utc(l_best).strftime("%H:%M")
+            l_time = to_utc(l_best).strftime("%H:%M:%S")
             note = f"L 出现时刻 {l_time} UTC"
             metrics["l_best_utc"] = to_utc(l_best).isoformat()
             metrics["l_start_utc"] = to_utc(l_root).isoformat()
@@ -1014,7 +1018,7 @@ def _colongitude_windows(start: float, end: float, low_deg: float,
     if not (span > 0.0):
         return []
     best_offset = (best_deg - low_deg) % 360.0
-    if not (0.0 < best_offset < span):
+    if not (0.0 <= best_offset <= span):
         best_offset = span / 2.0
     step = 1800.0
     windows: List[Tuple[float, float, float]] = []
@@ -1028,7 +1032,7 @@ def _colongitude_windows(start: float, end: float, low_deg: float,
         if previous > 180.0 and value < 180.0:
             root = _root_on_colongitude(moment, following, low_deg, 360.0, colongitude_at)
             finish = end
-            best = None
+            best = root if best_offset == 0.0 else None
             scan = root
             scan_offset = 0.0
             while scan < end:
@@ -1038,6 +1042,8 @@ def _colongitude_windows(start: float, end: float, low_deg: float,
                     best = _root_on_colongitude(scan, nxt, low_deg, best_offset, colongitude_at)
                 if scan_offset < span <= offset:
                     finish = _root_on_colongitude(scan, nxt, low_deg, span, colongitude_at)
+                    if best_offset == span:
+                        best = finish
                     break
                 scan_offset = offset
                 scan = nxt
@@ -1117,8 +1123,8 @@ def _colongitude_event_list(observer: Observer, window) -> List[MoonEvent]:
 
 
 def _clair_altitude_windows(
-    spec: ClairObscurSpec, observer: Observer, start: float, end: float,
-    *, colong_at: str = "best", sun_direction=None,
+    spec: ClairObscurSpec, start: float, end: float,
+    *, sun_direction=None,
     colongitude_at=_xvl_colongitude_deg,
 ) -> List[Tuple[float, float, float]]:
     """The spec's solar-altitude windows, with its colongitude gate."""
@@ -1143,18 +1149,19 @@ def _clair_altitude_windows(
         "jewelled_handle", "eyes_of_clavius",
     } else 48.0
     windows: List[Tuple[float, float, float]] = []
+    # Let the crossing finder bracket an endpoint target from inside the band.
+    # Bisection can report a boundary a fraction of a second before the crossing.
+    edge_margin = min(1e-5, (high - low) / 2)
+    inner_target = max(low + edge_margin, min(high - edge_margin, spec.alt_best))
     for root, finish, best in scanner(
-        altitude, start, end, low, high, float(spec.alt_best),
+        altitude, start, end, low, high, inner_target,
         limit_hours=limit_hours,
     ):
         if spec.colong is not None:
             tolerance = (float(spec.colong_tolerance)
                          if spec.colong_tolerance is not None else 8.0)
-            # The old X/V scan gated on the window onset; anchored rays gate
-            # on their best moment.  Keep both conventions available.
-            moment = root if colong_at == "root" else best
             offset = abs(wrap_angle(
-                colongitude_at(moment) - float(spec.colong),
+                colongitude_at(best) - float(spec.colong),
                 period=360.0))
             if offset > tolerance:
                 continue
@@ -1162,108 +1169,114 @@ def _clair_altitude_windows(
     return windows
 
 
-def _clair_xvl_events(
-    observer: Observer, window: Any, spec: ClairObscurSpec,
-    specs: Dict[str, ClairObscurSpec],
-) -> List[MoonEvent]:
-    """X/V and L as one sunrise train, not two unrelated rows.
+_HAYN_SHADOW = "hayn_belkovich_shadow"
 
-    The CSV still supplies both rows and their thresholds.  This function owns
-    the relationship the table cannot express: L is only reported when it
-    belongs to an X/V train (the anchors are 33° apart in latitude, so their
-    onset can be slightly before or after), and an X/V row says whether L is in
-    the same window.  Selecting the L menu row shows only those paired Ls;
-    selecting X/V keeps the old one-row-per-train presentation.
-    """
-    start = float(window.start_et)
-    end = float(window.end_et)
-    xv_spec = specs.get("lunar_x_v")
-    if xv_spec is None:
-        return []
-    l_spec = specs.get("lunar_l")
-    xv_windows = _clair_altitude_windows(
-        xv_spec, observer, start, end, colong_at="root")
-    l_windows = (_clair_altitude_windows(l_spec, observer, start, end)
-                 if l_spec is not None else [])
-    paired: Dict[float, Tuple[float, float, float]] = {}
-    used: set = set()
-    for xv_root, xv_finish, _xv_best in xv_windows:
-        for position, (l_root, l_finish, l_best) in enumerate(l_windows):
-            if position in used:
+
+@lru_cache(maxsize=1)
+def _clair_landmarks() -> Dict[str, Tuple[float, float]]:
+    points = {}
+    for feature in load_nomenclature():
+        for name in (feature.name_en, feature.name_zh):
+            if name:
+                points.setdefault(spec_key(name), (feature.lon_deg, feature.lat_deg))
+    return points
+
+
+def _clair_visibility_points(spec: ClairObscurSpec) -> List[Dict[str, float]]:
+    if spec.anchored:
+        return [{"lon": spec.lon, "lat": spec.lat}]
+    catalogue = _clair_landmarks()
+    points = [catalogue.get(spec_key(name)) for name in spec.feature.replace("，", ",").split(",")]
+    return [{"lon": lon, "lat": lat} for lon, lat in (point for point in points if point)]
+
+
+def clair_surface_visible(observer: Observer, et: float, points: Sequence[Dict[str, float]]) -> bool:
+    """Check the visible limb from the actual observing site."""
+    if not points:
+        return True
+    position = observer_position_moon_frame(et, observer)
+    return all(float(np.dot(_anchor_normal(point["lon"], point["lat"]), position))
+               > MOON_REFERENCE_RADIUS_KM for point in points)
+
+
+def _clair_window_event(observer, spec, window, *, markers, points, title=None):
+    root, finish, best = window
+    metrics = event_metrics(observer, best)
+    metrics.update(clair_key=spec.key, clair_title=spec.title, markers=markers,
+                   clair_visibility_points=points)
+    if spec.anchored:
+        metrics["anchor"] = {"lon": spec.lon, "lat": spec.lat}
+    event = _ray_event(observer, f"clair:{spec.key}", title or spec.title,
+                       root, finish, best, metrics, detail=spec.note)
+    return replace(event, observable=event.observable and clair_surface_visible(observer, best, points))
+
+
+def _intersect_clair_windows(left, right):
+    for start, end, best in left:
+        for other_start, other_end, other_best in right:
+            lo, hi = max(start, other_start), min(end, other_end)
+            if hi > lo:
+                yield lo, hi, max(lo, min(hi, best)), other_best
+
+
+def _clair_xvl_events(observer, spec, components, windows_for):
+    """Return one row per X/V passage, including L when it overlaps and is visible."""
+    x = components.get(XVL_COMPONENTS[0], spec)
+    v = components.get(XVL_COMPONENTS[1], spec)
+    l = components.get(XVL_COMPONENTS[2])
+    xv_markers = [member.marker for member in (x, v) if member.marker is not None]
+    if x is v:
+        xv_markers = xv_markers[:1]
+    xv_points = _clair_visibility_points(x)
+    if (x.lon, x.lat) != (v.lon, v.lat):
+        xv_points += _clair_visibility_points(v)
+    l_points = _clair_visibility_points(l) if l is not None else []
+    group_points = [*xv_points, *l_points]
+    l_windows = windows_for(l) if l is not None else []
+    for root, finish, best, _ in _intersect_clair_windows(windows_for(x), windows_for(v)):
+        xv = (root, finish, best)
+        for lo, hi, at, l_best in _intersect_clair_windows([xv], l_windows):
+            # Keep the nominal X/V best when it lies in the shared window.
+            # If it is below the horizon, try the other feature's best and the
+            # overlap endpoints before treating the train as X/V only.
+            candidates = tuple(dict.fromkeys((at, max(lo, min(hi, l_best)), lo, hi)))
+            visible_at = next((t for t in candidates
+                               if _altitude(t, observer) > 0.0
+                               and clair_surface_visible(observer, t, group_points)), None)
+            if visible_at is None:
                 continue
-            # Same sunrise train: allow L's onset to precede X/V slightly,
-            # but not a whole lunation away.
-            if not (xv_root - 6.0 * 3600.0 <= l_root
-                    <= xv_finish + 30.0 * 3600.0):
-                continue
-            used.add(position)
-            paired[xv_root] = (l_root, l_finish, l_best)
+            markers = [*xv_markers, l.marker] if l.marker is not None else xv_markers
+            event = _clair_window_event(observer, spec, (lo, hi, visible_at),
+                                        markers=markers, points=group_points,
+                                        title="Lunar X/V/L")
+            l_time = to_utc(l_best)
+            event.metrics["l_best_utc"] = l_time.isoformat()
+            yield replace(event, detail=f"{event.detail}　L {l_time:%H:%M:%S} UTC")
             break
-
-    events: List[MoonEvent] = []
-    if spec.key == "lunar_l":
-        for xv_root, xv_finish, _xv_best in xv_windows:
-            pair = paired.get(xv_root)
-            if pair is None:
-                continue
-            l_root, l_finish, l_best = pair
-            metrics = event_metrics(observer, l_best)
-            metrics["clair_key"] = spec.key
-            metrics["clair_title"] = spec.title
-            metrics["colongitude_deg"] = _xvl_colongitude_deg(l_best)
-            metrics["xv_best_utc"] = to_utc(_xv_best).isoformat()
-            metrics["xv_start_utc"] = to_utc(xv_root).isoformat()
-            metrics["xv_end_utc"] = to_utc(xv_finish).isoformat()
-            events.append(_ray_event(
-                observer, f"clair:{spec.key}", spec.title,
-                l_root, l_finish, l_best, metrics,
-                # Duration and altitude already have columns in this table;
-                # the note only adds the X/V pairing.
-                detail="与 X/V 同组",
-            ))
-        return events
-
-    for xv_root, xv_finish, xv_best in xv_windows:
-        pair = paired.get(xv_root)
-        overlap = 0.0
-        if pair is not None:
-            l_root, l_finish, l_best = pair
-            overlap = max(0.0, min(xv_finish, l_finish)
-                          - max(xv_root, l_root))
-        metrics = event_metrics(observer, xv_best)
-        metrics["clair_key"] = spec.key
-        metrics["clair_title"] = spec.title
-        metrics["colongitude_deg"] = _xvl_colongitude_deg(xv_best)
-        if pair is not None:
-            metrics["l_best_utc"] = to_utc(l_best).isoformat()
-            metrics["l_start_utc"] = to_utc(l_root).isoformat()
-            metrics["l_end_utc"] = to_utc(l_finish).isoformat()
-            metrics["l_overlap"] = overlap > 0.0
         else:
-            metrics["l_best_utc"] = None
-            metrics["l_start_utc"] = None
-            metrics["l_end_utc"] = None
-            metrics["l_overlap"] = False
-        title = "Lunar X/V/L" if overlap > 0.0 else xv_spec.title
-        note = (f"L {to_utc(l_best).strftime('%H:%M')} UTC"
-                if pair is not None else "L不同时出现")
-        events.append(_ray_event(
-            observer, f"clair:{spec.key}", title, xv_root, xv_finish, xv_best,
-            metrics,
-            # Duration and altitude are table columns; the note only carries
-            # the L pairing that the columns cannot express.
-            detail=note,
-        ))
-    return events
+            yield _clair_window_event(observer, spec, xv, markers=xv_markers, points=xv_points)
 
 
-#: CSV rows whose behaviour needs more than the generic altitude/colongitude
-#: scan.  The table stays the source of the numbers; these functions own the
-#: relationships (X/V ↔ L) that a flat column set cannot express.
-_CLAIR_SPECIAL = {
-    "lunar_x_v": _clair_xvl_events,
-    "lunar_l": _clair_xvl_events,
-}
+def _clair_shadow_windows(window, shadowed):
+    """Keep the portions of a solar-altitude window in full terrain shadow."""
+    start, end, best = window
+    count = max(1, math.ceil((end - start) / 1200.0))
+    grid = sorted({*np.linspace(start, end, count + 1), best})
+    in_shadow = shadowed(grid[0])
+    onset = start if in_shadow else None
+    for left, right in zip(grid, grid[1:]):
+        active = shadowed(right)
+        if active == in_shadow:
+            continue
+        edge = bisect_root(lambda et: 1.0 if shadowed(et) else -1.0, left, right, tol=1.0)
+        if active:
+            onset = edge + 1.0
+        elif onset is not None and edge - onset > 61.0:
+            finish = edge - 1.0
+            yield onset, finish, max(onset, min(finish, best))
+        in_shadow = active
+    if in_shadow and onset is not None and end - onset > 60.0:
+        yield onset, end, max(onset, min(end, best))
 
 
 def clair_obscur_events(
@@ -1272,69 +1285,53 @@ def clair_obscur_events(
     *,
     specs: Optional[Sequence[ClairObscurSpec]] = None,
     keys: Optional[Iterable[str]] = None,
+    terrain=None,
 ) -> List[MoonEvent]:
-    """Forecast the editable Clair-Obscur table.
-
-    Anchored rows use the same solar-altitude scan as the old hard-coded rays;
-    colongitude-only rows use the table's window directly.  The returned
-    ``kind`` is ``clair:<key>`` so the page can request one row and the
-    catalogue can be refreshed without renaming a lunar event.
-    """
-    start = float(window.start_et)
-    end = float(window.end_et)
-    wanted = {str(key) for key in keys} if keys is not None else None
+    """Forecast enabled rows by their anchor heights or colongitude windows."""
+    start, end = float(window.start_et), float(window.end_et)
+    wanted = {clair_event_key(str(key)) for key in keys} if keys is not None else None
     all_specs = tuple(specs if specs is not None else load_clair_obscur())
-    by_key = {spec.key: spec for spec in all_specs}
+    active = {spec.key: spec for spec in all_specs if spec.forecastable}
     events: List[MoonEvent] = []
 
-    @lru_cache(maxsize=16384)
+    @lru_cache(maxsize=32768)
     def sun_direction(et: float):
         return direction_in_moon_frame("SUN", float(et))
 
-    @lru_cache(maxsize=16384)
+    @lru_cache(maxsize=32768)
     def colongitude_at(et: float) -> float:
         x, y, _ = sun_direction(et)
         return (90.0 - math.degrees(math.atan2(y, x))) % 360.0
 
-    for spec in all_specs:
-        if spec.incomplete:
-            continue
+    @lru_cache(maxsize=None)
+    def windows_for(spec):
+        if spec.anchored:
+            return _clair_altitude_windows(spec, start, end, sun_direction=sun_direction,
+                                           colongitude_at=colongitude_at)
+        return _colongitude_windows(start, end, spec.colong_start, spec.colong_end,
+                                    spec.colong_best, colongitude_at=colongitude_at)
+
+    @lru_cache(maxsize=1)
+    def shadow_terrain():
+        return terrain() if terrain is not None else open_terrain(include_albedo=False)
+
+    for spec in clair_forecast_specs(all_specs):
         if wanted is not None and spec.key not in wanted:
             continue
-        handler = _CLAIR_SPECIAL.get(spec.key)
-        if handler is not None:
-            events.extend(handler(observer, window, spec, by_key))
+        if spec.key == XV_GROUP:
+            events.extend(_clair_xvl_events(observer, spec, active, windows_for))
             continue
-        kind = f"clair:{spec.key}"
-        if spec.anchored:
-            for root, finish, best in _clair_altitude_windows(
-                spec, observer, start, end, sun_direction=sun_direction,
-                colongitude_at=colongitude_at,
-            ):
-                metrics = event_metrics(observer, best)
-                metrics["clair_key"] = spec.key
-                metrics["clair_title"] = spec.title
-                metrics["colongitude_deg"] = colongitude_at(best)
-                events.append(_ray_event(
-                    observer, kind, spec.title, root, finish, best, metrics,
-                ))
-        else:
-            for root, finish, best in _colongitude_windows(
-                start, end, float(spec.colong_start), float(spec.colong_end),
-                float(spec.colong_best), colongitude_at=colongitude_at,
-            ):
-                metrics = event_metrics(observer, best)
-                metrics["clair_key"] = spec.key
-                metrics["clair_title"] = spec.title
-                metrics["colongitude_deg"] = colongitude_at(best)
-                events.append(_ray_event(
-                    observer, kind, spec.title, root, finish, best, metrics,
-                ))
+        points = _clair_visibility_points(spec)
+        markers = [spec.marker] if spec.marker is not None else []
+        for candidate in windows_for(spec):
+            windows = [candidate]
+            if spec.key == _HAYN_SHADOW:
+                windows = _clair_shadow_windows(candidate, lambda et: point_in_solar_shadow(
+                    shadow_terrain(), spec.lon, spec.lat, sun_direction(et)))
+            for event_window in windows:
+                events.append(_clair_window_event(observer, spec, event_window,
+                                                  markers=markers, points=points))
     events.sort(key=lambda event: event.when_utc)
-    for event in events:
-        spec = by_key[event.kind.split(":", 1)[1]]
-        if spec.anchored:
-            event.metrics["anchor"] = {"lon": spec.lon, "lat": spec.lat}
     return [_with_daylight(observer, event) for event in events]
 
 
@@ -1603,8 +1600,9 @@ def _principal_phase_events(observer: Observer, window, wanted) -> List[MoonEven
             for kind in visible_kinds:
                 events.append(MoonEvent(
                     kind=kind, when_utc=phase.when_utc, altitude_deg=altitude,
-                    detail="新月不可见" if kind == "new_moon" else "",
-                    observable=altitude > 0.0, metrics=dict(metrics),
+                    detail="",
+                    observable=kind != "new_moon" and altitude > 0.0,
+                    metrics=dict(metrics),
                 ))
         eclipse = (_greatest_eclipse(phase.et)
                    if phase.kind is PhaseKind.FULL_MOON and "lunar_eclipse" in wanted

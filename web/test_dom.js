@@ -136,7 +136,7 @@ for (const m of js.matchAll(/\(([^)]*)\)\s*=>/g)) {
   }
 }
 const builtins = new Set([
-  'if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'fetch',
+  'if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'fetch', 'import',
   'Number', 'String', 'Boolean', 'Math', 'JSON', 'Date', 'Object', 'Array', 'Set',
   'Map', 'Promise', 'require', 'parseInt', 'parseFloat', 'isNaN', 'setTimeout',
   'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame',
@@ -341,8 +341,9 @@ check('expanded simulation tools use the same columns for both rows',
   /\.workspace-result-extras:not\(\[hidden\]\) \+ \.workspace-result-save-tools\s*\{[^}]*grid-template-columns: var\(--result-tool-columns\)/.test(workspaceCss));
 check('the Clair editor has a focusable scroll region and a visible thumb',
   /id="clair-editor-body" tabindex="0"/.test(html) &&
-  /#clair-editor-body\s*\{[^}]*overflow:\s*auto/.test(workspaceCss) &&
-  workspaceCss.includes('#clair-editor-body::-webkit-scrollbar-thumb'));
+  /id="clair-editor-scroll-x"[^>]*role="scrollbar"[^>]*aria-controls="clair-editor-body"/.test(html) &&
+  /#clair-editor-body\)\s*\{[^}]*overflow-x:\s*hidden/.test(css) &&
+  css.includes('.event-scroll-thumb'));
 
 check('筛选可见 sits beside the table-window button and in its toolbar',
   (() => {
@@ -417,9 +418,36 @@ check('the sharpen-method menu is wide enough for 高斯锐化 / 小波锐化',
 check('the HDR switches are labelled HDR, not 带 HDR',
   !html.includes('带 HDR') && (html.match(/<span>HDR<\/span>/g) || []).length === 2);
 const diskSaveMenu = html.slice(html.indexOf('id="disk-save-bar"'), html.indexOf('id="disk-save"'));
-check('the eclipse grade and its strength are in the full-disk save menu',
-  diskSaveMenu.includes('id="eclipse-photo-hdr"') &&
-  diskSaveMenu.includes('id="eclipse-photo-strength"'));
+check('file actions are icons and the display controls live on the disk header',
+  /cornerPopup\('sliders', '预览设置', previewSettings, undefined, \{below: true/.test(workspace) &&
+  /cornerPopup\('download', '保存全月面', byId\('disk-save-bar'\), undefined, \{below: true/.test(workspace) &&
+  workspace.includes("skyGroup.append(skyToggle, toolIcon('disk-sky-settings'") &&
+  workspace.includes('diskToolbar.append(diskFileTools)') &&
+  workspace.includes('pointerTools.after(diskToolbar)') &&
+  workspace.includes('diskTitle.append(display, observationTools)') &&
+  workspace.includes('commands.append(labelActions, search)'));
+check('sky controls use site conditions and independent guides',
+  !htmlIds.has('real-sky-profile') && !htmlIds.has('real-sky-example') &&
+  ['horizon','limb'].every(key => htmlIds.has('real-sky-' + key)));
+check('the eclipse aerosol picker only offers general atmosphere models',
+  !html.includes('value="calibrated:') && ['opac', 'opac-ft', 'none'].every(value =>
+    html.slice(html.indexOf('id="eclipse-aerosol"'), html.indexOf('id="eclipse-ozone-out"')).includes('value="' + value + '"')));
+check('wide sky framing starts at five degrees and allows a close view',
+  /id="real-sky-wideFov" min="1" max="120" step="1" value="5"/.test(html));
+check('the disk header opens a dedicated eclipse window, separate from image export',
+  /id="eclipse-settings"[^>]*>[\s\S]*?id="eclipse-photo-hdr"[\s\S]*?id="eclipse-photo-strength"/.test(html)
+  && !diskSaveMenu.includes('eclipse-photo') && workspace.includes('registerPopup(eclipse, eclipsePanel')
+  && workspace.includes('eclipseGroup.append(eclipseToggle, eclipse)')
+  && workspace.includes('display.append(skyGroup, eclipseGroup)')
+  && /cornerPopup\('sliders'[^\n]+\n\s*cornerPopup\('download'/.test(workspace));
+check('observation tools are individual controls and the clock starts expanded',
+  workspace.includes('observationTools.append(icon(button, name, label))')
+  && workspace.includes("['sun', 'sunAltitude']") && !workspace.includes('workspace-features-toggle')
+  && (workspace.match(/expandClock\(true\)/g) || []).length === 2);
+check('Umbrelume is the web default and the eclipse controls share the dedicated window',
+  /id="eclipse-toggle"[^>]*aria-pressed="true"/.test(html) && !htmlIds.has('eclipse-model') &&
+  ['aerosol', 'ozone', 'aod', 'rh', 'ev'].every(name =>
+    html.slice(html.indexOf('id="eclipse-settings"'), html.indexOf('id="eclipse-photo-hdr"')).includes('id="eclipse-' + name + '"')));
 check('every nudge button is labelled with its own step',
   (() => {
     const nudges = [...html.matchAll(/data-nudge="([^"]+)"[\s\S]{0,160}?>([^<\n]*)</g)]

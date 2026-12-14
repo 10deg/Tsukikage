@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tsukikage</title>
+<title>光照模拟 · Tsukikage</title>
 <link rel="icon" type="image/png" href="/static/tsukikage-logo.png">
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/workspace.css">
+<link rel="stylesheet" href="/static/moon-ui.css">
 <script defer src="/static/workspace.js"></script>
 </head>
 <body>
@@ -41,6 +42,9 @@
         <label>经度 °<span id="lon-hemi">E</span> <span class="en">Longitude</span>
           <input type="number" id="lon" value="120" step="0.0001"
                  title="正数东经，负数西经">
+        </label>
+        <label>海拔 m <span class="en">Elevation</span>
+          <input type="number" id="observer-height" value="0" step="any" title="观测点海拔，单位为米">
         </label>
       </div>
       <div class="settings-row">
@@ -95,6 +99,29 @@
         <dt><span class="zh">月落</span><span class="en">Moonset</span></dt><dd id="mi-set">—</dd>
         <dt><span class="zh">下次月出</span><span class="en">Next rise</span></dt><dd id="mi-nextrise">—</dd>
       </dl>
+      <div id="moon-rise-set-settings" hidden>
+        <label title="选择月轮上缘或月心接触地平线的时刻">升落判据
+          <select id="moon-rise-set-limb">
+            <option value="upper_limb" selected>月球上缘</option>
+            <option value="center">月心</option>
+          </select>
+        </label>
+        <label title="上缘高度按视半径计算。固定视直径 34′ 时取半径 17′">月面视直径
+          <select id="moon-rise-set-diameter">
+            <option value="apparent" selected>随距离变化</option>
+            <option value="fixed_34_arcmin">固定 34′</option>
+          </select>
+        </label>
+        <label title="选择月心经过当地子午线或在本次运行中达到最高点的时刻">中天判据
+          <select id="moon-transit-definition">
+            <option value="meridian" selected>过子午线</option>
+            <option value="highest">最高点</option>
+          </select>
+        </label>
+        <label class="check" title="开启时按 Stellarium 的标准地平折射修正月出与月落">大气折射
+          <input type="checkbox" id="moon-rise-set-refraction" role="switch" checked>
+        </label>
+      </div>
     </section>
 
     <!-- 月相模拟与那一时刻的观测数据：与月球信息同栏，跟着读数一起看 -->
@@ -148,6 +175,9 @@
                     aria-pressed="false" title="水平镜像全月面预览及保存图像">水平镜像</button>
             <button class="ghost mini disk-mirror" id="disk-mirror-v"
                     aria-pressed="false" title="垂直镜像全月面预览及保存图像">垂直镜像</button>
+            <button class="ghost mini" id="disk-sky-angle" aria-pressed="false" disabled
+                    title="按当前月面底图的时间、地点和视角模拟真实天空">模拟真实天空</button>
+            <button class="ghost mini" id="disk-sky-settings" aria-haspopup="dialog">天空设置</button>
           </div>
 
           <!-- ── 月面地貌标注：名字与几何标注都画在全月面上，控件就放在这张图
@@ -367,19 +397,20 @@
           <div class="canvas-stack" id="disk-stack">
             <canvas id="disk"></canvas>
           </div>
+          <canvas id="disk-sky-canvas" aria-label="模拟真实天空" hidden></canvas>
           <canvas id="overlay"></canvas>
           <canvas id="labels-disk" class="labels"></canvas>
           <div class="busy" id="disk-busy">渲染中…</div>
           <div class="disk-bottom-hud">
             <div class="selection-inputs disk-selection">
-              <label title="中心纬度，负值为南纬">
-                <input type="number" id="sel-lat" step="0.001" placeholder="—" aria-label="中心纬度（°N）">
-                <span aria-hidden="true">°N</span>
-              </label>
-              <label title="中心经度，负值为西经">
-                <input type="number" id="sel-lon" step="0.001" placeholder="—" aria-label="中心经度（°E）">
-                <span aria-hidden="true">°E</span>
-              </label>
+              <span class="selection-coordinate">
+                <input type="number" id="sel-lat" step="0.001" placeholder="—" aria-label="中心纬度（度）">
+                <button type="button" class="selection-hemisphere" id="sel-lat-hemi" title="切换南北纬">°N</button>
+              </span>
+              <span class="selection-coordinate">
+                <input type="number" id="sel-lon" step="0.001" placeholder="—" aria-label="中心经度（度）">
+                <button type="button" class="selection-hemisphere" id="sel-lon-hemi" title="切换东西经">°E</button>
+              </span>
               <label title="旋转角">
                 <input type="number" id="sel-rotation" value="0" step="0.5" aria-label="旋转角（°）">
                 <span aria-hidden="true">°</span>
@@ -494,9 +525,57 @@
         <p class="view-foot" id="disk-info">
           <span id="disk-info-size">—</span>
           <span id="disk-info-earthshine"></span>
+          <span id="disk-sky-status" role="status" hidden></span>
           <span class="view-foot-hint">Shift 或中键拖动平移　·　滚轮缩放</span>
         </p>
 
+        <button type="button" class="ghost mini" id="eclipse-toggle" aria-label="月食模拟" aria-pressed="true"></button>
+        <section id="eclipse-settings" role="dialog" aria-label="月食模拟设置" hidden>
+          <div class="pane-head">
+            <h3 class="workspace-popup-title">月食模拟设置</h3>
+            <a class="eclipse-source" href="https://github.com/LoveDaisy/Umbrelume" target="_blank" rel="noopener noreferrer">实现原理</a>
+            <button type="button" class="ghost" id="eclipse-close" aria-label="关闭"></button>
+          </div>
+          <div class="eclipse-choice" title="开启月食模拟时使用 Umbrelume 光谱模型。关闭后显示简易明暗和本影、半影边界。">
+            <span>当前模式</span>
+            <output id="eclipse-toggle-out" for="eclipse-toggle">Umbrelume</output>
+          </div>
+          <fieldset id="eclipse-spectral-options" aria-label="Umbrelume 参数">
+            <label class="eclipse-choice">
+              <span>气溶胶</span>
+              <select id="eclipse-aerosol">
+                <option value="opac" selected>OPAC 双层</option>
+                <option value="opac-ft">OPAC 自由对流层</option>
+                <option value="none">纯分子大气</option>
+              </select>
+            </label>
+            <label class="eclipse-range" title="臭氧对黄橙光的吸收会改变本影边缘的颜色。">
+              <span>臭氧柱量</span><output id="eclipse-ozone-out" for="eclipse-ozone">300 DU</output>
+              <input type="range" id="eclipse-ozone" min="0" max="600" step="1" value="300" aria-label="臭氧柱量（DU）">
+            </label>
+            <label class="eclipse-range" title="自由对流层在 550 nm 的垂直气溶胶光学厚度，以 50% 湿度为基准。归零时关闭全部气溶胶。">
+              <span>对流层 AOD₅₅₀</span><output id="eclipse-aod-out" for="eclipse-aod">0.013</output>
+              <input type="range" id="eclipse-aod" min="0" max="0.200" step="0.001" value="0.013" aria-label="对流层气溶胶光学厚度（550 nm）">
+            </label>
+            <label class="eclipse-range" title="自由对流层相对湿度，影响气溶胶消光。">
+              <span>相对湿度</span><output id="eclipse-rh-out" for="eclipse-rh">50%</output>
+              <input type="range" id="eclipse-rh" min="50" max="99" step="1" value="50" aria-label="相对湿度（%）">
+            </label>
+            <label class="eclipse-range" title="以食外全月亮度为基准的月食曝光补偿。接触半影时逐渐应用。">
+              <span>月食曝光</span><output id="eclipse-ev-out" for="eclipse-ev">+9.5 EV</output>
+              <input type="range" id="eclipse-ev" min="-4" max="20" step="0.1" value="9.5" aria-label="月食曝光（EV）">
+            </label>
+          </fieldset>
+          <label class="check inline" title="压暗亮缘并提亮本影，应用于全月面、近景、动画和导出">
+            <input type="checkbox" id="eclipse-photo-hdr">
+            <span>月食 HDR</span>
+          </label>
+          <label class="eclipse-range" title="0% 使用默认曝光。数值越大，压暗亮缘和提亮本影越明显">
+            <span>强度</span><output id="eclipse-photo-strength-out" for="eclipse-photo-strength">100%</output>
+            <input type="range" id="eclipse-photo-strength" min="0" max="100" step="1" value="100"
+                   aria-label="月食 HDR 强度" disabled>
+          </label>
+        </section>
         <!-- 保存整月面：整月面自己的分辨率、格式与是否带地照，与右下两张近景图无关。
              排在状态行下面、月相栏上面。 -->
         <div class="disk-save-bar" id="disk-save-bar">
@@ -550,6 +629,10 @@
             <input type="checkbox" id="disk-background" checked disabled>
             <span>背景</span>
           </label>
+          <label class="check inline" title="导出当前取景及真实天空，保存分辨率为长边，使用标准动态范围。开启模拟真实天空时此选项不生效">
+            <input type="checkbox" id="disk-save-sky" checked disabled>
+            <span>保存真实天空</span>
+          </label>
           <!-- HDR is a JPEG thing (ISO 21496-1 gain map), so the switch only
                appears when JPEG is the chosen format. -->
           <label class="check inline" id="disk-hdr-label" hidden title="保存支持HDR显示的图片。只支持 JPEG 格式">
@@ -567,18 +650,6 @@
               <option value="6">6 档 · 峰值 64×（多数显示器到不了）</option>
             </select>
           </label>
-          <div class="disk-eclipse-photo">
-            <label class="check inline" title="压暗亮缘并提亮本影，应用于全月面、近景、动画和导出">
-              <input type="checkbox" id="eclipse-photo-hdr">
-              <span>月食HDR</span>
-            </label>
-            <label class="check inline" title="0% 使用默认曝光。数值越大，压暗亮缘和提亮本影越明显">
-              强度
-              <input type="range" id="eclipse-photo-strength" min="0" max="100" step="1" value="100"
-                     aria-label="月食HDR 强度" disabled>
-              <output id="eclipse-photo-strength-out">100%</output>
-            </label>
-          </div>
           <button class="gold" id="disk-save">保存图像 <span class="en">Save image</span></button>
         </div>
 
@@ -618,10 +689,10 @@
 
       <figure class="view view-stack" data-view="stack">
         <figcaption>
-          <span class="tabs" id="result-tabs">
-            <button class="tab" data-tab="raw" aria-pressed="true">高分辨率模拟</button>
-            <button class="tab" data-tab="proc" aria-pressed="false">后期处理</button>
-          </span>
+          <button type="button" class="ghost" id="result-show-processed" aria-pressed="false"
+                  aria-controls="body-raw body-proc" title="切换到后期处理图像">
+            <span id="result-title">高分辨率模拟</span>
+          </button>
           <!-- 同步选框：把选框退回上一次生成模拟时的那一套（中心、大小、旋转角）。
                它属于这一排的选框，不属于「实时特写」那扇窗：按下去之后要动的正是
                下面这两张近景，所以它和缩放控件并排，贴在缩放左边。 -->
@@ -1030,19 +1101,14 @@
           </div>
         </section>
 
-        <!-- 后期处理从标签页里提出来，自己成一栏，紧跟在望远镜/相机/目镜下面：
-             调完仪器参数接着就是调片子，中间不该隔着一个标签。 -->
+        <!-- 成像模拟和后期处理参数共用一个菜单。 -->
         <section class="group proc-panel" id="proc-panel">
-          <!-- 这一栏不再有一个大标题：标签页就是它的名字。成像模拟收的是
-               光线进入传感器之前的参数（视宁度、衍射、锐化），后期处理收的是
-               照片拍成之后的明暗、颜色、噪声与方向。镜像和「更新图像」两件事
-               两页都要用，所以放在标签页外面，永远可见。 -->
-          <span class="tabs" id="proc-image-tabs">
-            <button class="tab" data-image="imaging" aria-pressed="true">成像模拟</button>
-            <button class="tab" data-image="post" aria-pressed="false">后期处理</button>
-          </span>
           <div id="proc-controls">
-          <div class="train-pane" id="proc-imaging">
+          <section class="train-pane" id="proc-imaging" aria-labelledby="proc-imaging-title">
+            <header class="proc-section-heading">
+              <h3 id="proc-imaging-title">成像模拟</h3>
+              <button class="ghost mini reset" id="proc-reset-imaging" title="复位成像模拟参数">复位</button>
+            </header>
           <!-- 视宁度：横条给的是"随手拖着看"的粗调，右边的数字框给的是"我知道
                要 0.85″"的精调，两者是同一个数，互相跟着走。 -->
           <div class="slider-row wide">
@@ -1117,9 +1183,12 @@
                   >
             <output id="sharpen-strength-out">1.00</output>
           </div>
-          </div>
-
-          <div class="train-pane" id="proc-post" hidden>
+          </section>
+          <section class="train-pane" id="proc-post" aria-labelledby="proc-post-title">
+            <header class="proc-section-heading">
+              <h3 id="proc-post-title">后期处理</h3>
+              <button class="ghost mini reset" id="proc-reset-post" title="复位后期处理参数">复位</button>
+            </header>
           <!-- 顺序固定为：增益、偏置、伽马、亮度、对比度、饱和度、噪声、旋转。 -->
           <div class="slider-row wide">
             <span class="slider-label">增益</span>
@@ -1169,7 +1238,7 @@
             <span class="unit">°</span>
           </div>
 
-          </div>
+          </section>
 
           <div class="row proc-actions">
             <!-- 镜像：两个直角三角形说的是"图往哪边翻"，"⇋ / ⇅"说的是"有个东西
@@ -1180,12 +1249,6 @@
                     title="左右镜像：整帧沿竖直轴翻转">◀▶</button>
             <button class="ghost icon mirror" id="mirror-v" aria-pressed="false"
                     title="上下镜像：整帧沿水平轴翻转">▲▼</button>
-            <!-- 复位键跟着它复位的那一页：成像模拟与后期处理各一个，切到哪页
-                 就只显示哪页的复位，按下去也只动那一页的参数。 -->
-            <button class="ghost icon reset" id="proc-reset-imaging"
-                    title="把成像模拟里的每一项恢复为默认值"></button>
-            <button class="ghost icon reset" id="proc-reset-post" hidden
-                    title="把后期处理里的每一项恢复为默认值"></button>
             <button class="outline" id="refresh-image-proc">更新图像 <span class="en">Refresh image</span></button>
           </div>
           <!-- 进度条自己一行，在最下面：它说的是"这一栏正在算"，而挤在按钮中间时
@@ -1326,7 +1389,7 @@
             </div>
             <span class="mark-bar" id="event-kinds"></span>
             <div class="event-clair">
-              <label for="event-clair">Clair-Obscur Effects</label>
+              <label for="event-clair">Clair-Obscur Events</label>
               <select id="event-clair" title="选择一种瞬变光影事件；按余经度排序"></select>
               <button class="ghost mini" id="clair-editor-open">编辑</button>
             </div>
@@ -1508,9 +1571,8 @@
               </label>
             </div>
             <div class="row">
-              <label class="check inline" title="把「成像模拟」和「后期处理」应用到每一帧。无法与 HDR 共存">
-                <input type="checkbox" id="anim-process">
-                <span>应用后期处理</span>
+              <label class="check inline" title="将当前成像模拟和后期处理参数应用于每帧；与 HDR 互斥">
+                <input type="checkbox" id="anim-process"><span>同步后期处理设置</span>
               </label>
             </div>
             <div class="param-row">
@@ -1543,6 +1605,22 @@
                 <input type="number" id="anim-timestamp-margin" value="16" min="0" max="400" step="1">
                 <span class="unit">px</span>
               </label>
+            </div>
+            <div class="row anim-stamp-style" id="anim-stamp-style" hidden>
+              <label>格式 <select id="anim-stamp-format">
+                <option value="minute">日期与时分</option>
+                <option value="second">日期与时分秒</option>
+                <option value="time">仅时分秒</option>
+              </select></label>
+              <label>字号 px <select id="anim-stamp-size">
+                <option value="0">自动</option><option value="14">14</option><option value="21">21</option>
+                <option value="28">28</option><option value="42">42</option><option value="56">56</option>
+              </select></label>
+              <label class="check inline"><input type="checkbox" id="anim-stamp-bold">粗体</label>
+              <label class="check inline"><input type="checkbox" id="anim-stamp-zone" checked>时区</label>
+              <label>字色 <input type="color" id="anim-stamp-color" value="#ffffff"></label>
+              <label>描边色 <input type="color" id="anim-stamp-outline" value="#000000"></label>
+              <label>描边 px <input type="number" id="anim-stamp-stroke" value="0" min="0" max="6" step="1"></label>
             </div>
             <div class="row">
               <button class="primary" id="anim-run">生成动画 <span class="en">Render MP4</span></button>
@@ -1669,12 +1747,18 @@
         <input type="checkbox" id="sky-closeup">
         <span>轨迹特写</span>
       </label>
+      <label class="check inline" title="按当前地点和时刻模拟大气散射与月面消光">
+        <input type="checkbox" id="sky-real">
+        <span>模拟真实天空</span>
+      </label>
+      <button class="ghost mini" id="sky-real-settings" type="button" aria-haspopup="dialog"
+              title="设置气溶胶、臭氧、大气折射和曝光">天空设置</button>
     </div>
 
     <div class="sky-plot" id="sky-plot"
          title="拖动文字改位置，双击文字改名，滚轮缩放，双击空白复位">
       <canvas id="sky-canvas"></canvas>
-      <div class="sky-empty" id="sky-empty">正在计算天空位置…</div>
+      <div class="sky-empty" id="sky-empty" role="status">正在计算天空位置…</div>
     </div>
 
     <footer class="sky-foot" id="sky-foot">
@@ -1688,6 +1772,10 @@
         </label>
         <input type="number" id="sky-save-px" value="2400" min="320" max="10000" step="10">
         <span class="unit">px</span>
+        <label class="check inline" title="仅在导出的 PNG 中省略坐标、轨迹和文字">
+          <input type="checkbox" id="sky-unannotated">
+          <span>无标注</span>
+        </label>
         <button class="gold" id="sky-save">保存 PNG</button>
       </span>
     </footer>
@@ -1977,7 +2065,15 @@
 <div class="sky-backdrop" id="calculator-backdrop" hidden>
   <div class="sky-window workspace-feature-window" id="calculator-window" role="dialog"
        aria-modal="true" aria-labelledby="calculator-heading">
-    <header class="sky-head">
+    <div class="event-resize" data-event-resize="n"></div>
+    <div class="event-resize" data-event-resize="s"></div>
+    <div class="event-resize" data-event-resize="e"></div>
+    <div class="event-resize" data-event-resize="w"></div>
+    <div class="event-resize" data-event-resize="ne"></div>
+    <div class="event-resize" data-event-resize="nw"></div>
+    <div class="event-resize" data-event-resize="se"></div>
+    <div class="event-resize" data-event-resize="sw"></div>
+    <header class="sky-head" id="calculator-window-headbar">
       <div class="sky-heading" id="calculator-heading">计算器</div>
       <div class="sky-head-tools">
         <button class="ghost icon" id="calculator-close" title="关闭计算器" aria-label="关闭">×</button>
@@ -2444,7 +2540,7 @@
                 title="关闭事件表格" aria-label="关闭">×</button>
       </div>
     </header>
-    <div class="event-window-body">
+    <div class="event-window-body" id="event-window-body" tabindex="0" role="region" aria-labelledby="event-window-heading">
       <table class="event-table">
         <colgroup id="event-window-cols"></colgroup>
         <thead>
@@ -2457,6 +2553,11 @@
         <tbody id="event-window-rows"></tbody>
       </table>
       <div class="event-window-empty" id="event-window-empty" hidden>还没有预报结果。</div>
+    </div>
+    <div class="event-scroll-x" id="event-window-scroll-x" role="scrollbar" tabindex="0" hidden
+         aria-label="横向滚动表格" aria-controls="event-window-body"
+         aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <span class="event-scroll-thumb" aria-hidden="true"></span>
     </div>
     <footer class="event-window-foot">
       <!-- 列名是导出的实现细节，不是读者要读的内容：底部只留状态。 -->
@@ -2477,7 +2578,7 @@
     <div class="event-resize" data-event-resize="se"></div>
     <div class="event-resize" data-event-resize="sw"></div>
     <header class="event-window-head" id="clair-editor-headbar">
-      <div class="event-window-heading" id="clair-editor-heading">Clair-Obscur Effects</div>
+      <div class="event-window-heading" id="clair-editor-heading">Clair-Obscur Events</div>
       <div class="event-window-tools">
         <button class="ghost event-tool" id="clair-editor-refresh" title="重新读取事件参数">刷新</button>
         <button class="ghost event-tool" id="clair-editor-restore" title="将原生事件恢复为默认参数">还原</button>
@@ -2486,11 +2587,16 @@
       </div>
     </header>
     <div class="event-window-body" id="clair-editor-body" tabindex="0"
-         role="region" aria-label="Clair-Obscur Effects 参数表">
+         role="region" aria-label="Clair-Obscur Events 参数表">
       <table class="event-table clair-editor-table">
         <thead><tr id="clair-editor-head"></tr></thead>
         <tbody id="clair-editor-rows"></tbody>
       </table>
+    </div>
+    <div class="event-scroll-x" id="clair-editor-scroll-x" role="scrollbar" tabindex="0" hidden
+         aria-label="横向滚动表格" aria-controls="clair-editor-body"
+         aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <span class="event-scroll-thumb" aria-hidden="true"></span>
     </div>
     <footer class="event-window-foot clair-editor-foot">
       <button class="ghost mini" id="clair-editor-add">新增事件</button>
@@ -2513,6 +2619,51 @@
     </div>
   </div>
 </div>
+
+<section id="real-sky-settings" class="pane workspace-parameter-popup" role="dialog"
+         aria-labelledby="real-sky-heading" hidden>
+  <header class="pane-head">
+    <h3 class="workspace-popup-title" id="real-sky-heading">天空设置</h3>
+    <button type="button" class="ghost workspace-action" id="real-sky-close" aria-label="关闭">×</button>
+  </header>
+  <div class="real-sky-fields">
+    <label title="550 nm 波长的气溶胶光学厚度。数值越大，低空雾霾越明显">气溶胶 AOD₅₅₀
+      <input type="range" id="real-sky-aod" min="0" max="0.3" step="0.001" value="0.05">
+      <output id="real-sky-aod-out" for="real-sky-aod">0.050</output>
+    </label>
+    <label>臭氧柱量
+      <input type="range" id="real-sky-ozone" min="0" max="300" step="300" value="300">
+      <output id="real-sky-ozone-out" for="real-sky-ozone">300 DU</output>
+    </label>
+  </div>
+  <div class="real-sky-fields" id="real-sky-observation">
+    <label title="逐条光线修正日月的视高度、低空压扁和消光。100% 为标准海平面大气，0% 为直线传播，超过 100% 用于比较增强折射">大气折射
+      <input type="range" id="real-sky-refraction" min="0" max="150" step="1" value="100">
+      <output id="real-sky-refraction-out" for="real-sky-refraction">100%</output>
+    </label>
+    <label title="选择全月面窗口的取景。目视广角以月亮为中心，按真实角直径显示">全月面取景
+      <select id="real-sky-framing"><option value="disk">跟随月面缩放</option><option value="wide">目视广角</option></select>
+    </label>
+    <label id="real-sky-wide-field" hidden>水平视野
+      <input type="range" id="real-sky-wideFov" min="1" max="120" step="1" value="5">
+      <output id="real-sky-wideFov-out" for="real-sky-wideFov">5°</output>
+    </label>
+  </div>
+  <div class="real-sky-fields sky-guides">
+    <label title="显示视高度为 0° 的地平线，地面始终遮挡月球"><input type="checkbox" id="real-sky-horizon" checked>地平线</label>
+    <label title="用虚线标出地平线下被遮挡的月缘"><input type="checkbox" id="real-sky-limb" checked>月缘轮廓</label>
+  </div>
+  <div class="real-sky-fields">
+    <label title="观测现场自动使用同一曝光显示天空与月面。固定模式便于按相同曝光比较不同时间">曝光方式
+      <select id="real-sky-exposure"><option value="auto">自动</option><option value="fixed">固定</option></select>
+    </label>
+    <label>曝光补偿
+      <input type="range" id="real-sky-ev" min="-4" max="4" step="0.1" value="0">
+      <output id="real-sky-ev-out" for="real-sky-ev">0.0 EV</output>
+    </label>
+  </div>
+  <footer><button type="button" class="ghost mini" id="real-sky-reset">恢复默认值</button></footer>
+</section>
 
 <script src="/static/app.js"></script>
 </body>

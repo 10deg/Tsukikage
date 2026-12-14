@@ -212,6 +212,7 @@ from .phases import (
 from .riseset import (
     RISE_SET_THRESHOLD_DEG,
     RiseSetMode,
+    RiseSetOptions,
     rise_set_transit,
     transit_details,
 )
@@ -409,6 +410,7 @@ __all__ = [
     "lunar_surface_solar_series",
     # rise / set
     "RiseSetMode",
+    "RiseSetOptions",
     "RISE_SET_THRESHOLD_DEG",
     "rise_set_transit",
     "transit_details",

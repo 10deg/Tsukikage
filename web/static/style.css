@@ -251,6 +251,17 @@ html, body {
 .view-body.grabbable { cursor: grab; }
 .view-body.grabbing { cursor: grabbing; }
 
+.view-body > #disk-sky-canvas {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.disk-sky-view #disk-stack,
+.disk-sky-photo :is(#overlay, #labels-disk) { visibility: hidden; }
+.disk-sky-view :is(#overlay, #labels-disk) { clip-path: inset(0 0 var(--disk-sky-ground, 0%) 0); }
+#disk-sky-status { color: var(--ink); }
+
 /* Zoom is a CSS transform on the stack, so the drawing code is untouched and
    getBoundingClientRect() -- which the selection maths relies on -- stays
    correct under magnification. */
@@ -350,6 +361,7 @@ input:disabled, select:disabled { opacity: .45; }
   text-overflow: ellipsis;
   pointer-events: none;
 }
+#coord-hud-raw, #coord-hud-proc { white-space: pre-line; }
 
 /* One button instead of bilingual labels everywhere: every English gloss is a
    `.en` span, so hiding them is a class on the body, not a second stylesheet. */
@@ -871,9 +883,6 @@ button[aria-pressed="true"] {
 .disk-save-bar > * { font-size: 10.5px; }
 .disk-save-bar .check { gap: 4px; }
 .disk-save-bar .check { margin: 0; }
-.disk-eclipse-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
-.disk-eclipse-photo input[type="range"] { width: 66px; }
-.disk-eclipse-photo output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 .disk-save-bar select { width: auto; padding: 1px 4px; }
 /* A file input that has to be clickable, so it cannot be `display: none`. */
 .offscreen {
@@ -1471,7 +1480,7 @@ button.icon.reset { font-size: 9px; line-height: 17px; }
 /* The window is a movable, resizable surface: the header is the move grip and
    these eight strips are the border. */
 .event-window-head { cursor: move; }
-.event-resize { position: absolute; z-index: 2; }
+.event-resize { position: absolute; z-index: 2; touch-action: none; }
 .event-resize[data-event-resize="n"],
 .event-resize[data-event-resize="s"] {
   left: 8px; right: 8px; height: 7px; cursor: ns-resize;
@@ -1563,9 +1572,42 @@ button.icon.reset { font-size: 9px; line-height: 17px; }
 .event-window-body {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
+  scrollbar-color: #6e7684 var(--viewport);
   background: var(--viewport);
 }
+:is(#event-window-body, #clair-editor-body) { overflow-x: hidden; scrollbar-gutter: stable; }
+.event-scroll-x {
+  --scroll-thumb-size: 100%;
+  --scroll-position: 0;
+  --scroll-thumb-width: max(28px, var(--scroll-thumb-size));
+  position: relative;
+  flex: 0 0 14px;
+  margin-inline: 5px;
+  background: var(--panel-2);
+  box-shadow: inset 0 1px var(--line);
+  touch-action: none;
+  user-select: none;
+}
+.event-scroll-thumb {
+  position: absolute;
+  inset-block: 2px;
+  left: calc((100% - var(--scroll-thumb-width)) * var(--scroll-position));
+  width: var(--scroll-thumb-width);
+  border-radius: 3px;
+  background: #727d8e;
+  cursor: grab;
+}
+.event-scroll-thumb:hover, .event-scroll-thumb:active { background: #9aa5b6; }
+.event-scroll-thumb:active { cursor: grabbing; }
+.event-scroll-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (any-pointer: coarse) {
+  .event-scroll-x { flex-basis: 24px; }
+  .event-scroll-thumb { inset-block: 3px; }
+}
+.coord-axis { display: inline-block; white-space: nowrap; }
+#coord-hud-raw, #coord-hud-proc { white-space: pre-line; }
 .event-table {
   width: max-content;
   min-width: 100%;
@@ -1606,6 +1648,12 @@ button.icon.reset { font-size: 9px; line-height: 17px; }
 .event-table .kind { white-space: nowrap; }
 .event-table .height { white-space: nowrap; color: var(--ink-dim); }
 .event-table .detail { color: var(--ink-dim); white-space: normal; min-width: 16em; }
+#event-window .event-table { min-width: 0; }
+#event-window .event-table :is(td.kind, td.detail) {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .event-col-resize {
   position: absolute;
   top: 0;
@@ -1815,7 +1863,7 @@ details.fold .grid2 { margin-top: 5px; }
 }
 /* 名称、输入、名称、输入…压成一条：不再每个标签各占一列，输入框也缩到
    足够放下五位数字/负号即可。 */
-.selection-inputs.disk-selection > label {
+.selection-inputs.disk-selection > :is(label, .selection-coordinate) {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -1841,13 +1889,46 @@ details.fold .grid2 { margin-top: 5px; }
   gap: 2px;
 }
 .selection-inputs.disk-selection .pick-row .icon { padding: 0 4px; }
-.selection-inputs > label {
+.selection-inputs > :is(label, .selection-coordinate) {
   flex: 1 1 0;
   min-width: 0;
   margin-bottom: 0;
   font-size: 10.5px;
   white-space: nowrap;
 }
+
+.selection-inputs .selection-hemisphere {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  min-height: 0;
+  padding: 0 2px;
+}
+.selection-inputs .selection-hemisphere:hover { color: var(--accent); }
+
+.proc-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 3px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.proc-section-heading h3 { margin: 0; font-size: 12px; font-weight: 650; }
+.anim-stamp-style:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px 8px; }
+.anim-stamp-style > label {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.anim-stamp-style select { width: auto; }
+.anim-stamp-style input[type="number"] { width: 3.5em; }
+.anim-stamp-style input[type="color"] { width: 24px; height: 20px; padding: 0; }
 /* Short fields: what goes in them is a coordinate, and the English glosses the
    other columns carry are dropped here (`.en` inside a 10.5 px label is more
    width than the number). */
@@ -2258,7 +2339,6 @@ button .en::before, button .en::after { content: ""; }
 }
 
 /* The tabbed result window: one box, two pictures, one of them on screen. */
-.view-stack .tabs { display: flex; gap: 2px; }
 /* 实时特写 was the one window painted the sidebar's grey instead of the
    viewport's near-black.  That made it the odd one out twice over: its own tab
    strip did not match the page under it (the seam the reader pointed at), and
@@ -2628,6 +2708,12 @@ h2 .mini.curve-open:hover {
   background: rgba(7, 9, 13, .6);
   pointer-events: none;
 }
+.sky-empty.sky-previous-frame {
+  inset: auto 12px 12px auto;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(7, 9, 13, .88);
+}
 .sky-foot {
   flex: 0 0 auto;
   display: flex;
@@ -2874,17 +2960,20 @@ h2 .mini.curve-open:hover {
   width: min(880px, calc(100vw - 16px));
   min-width: 0;
   min-height: 0;
-  max-height: min(650px, calc(100dvh - 16px));
+  max-height: calc(100dvh - 8px);
 }
-#calculator-window .sky-head { cursor: default; }
+#calculator-window .sky-head { cursor: move; touch-action: none; }
 .calculator-body { min-height: 0; overflow: auto; padding: 8px; }
 .calculator-body .feature-toolbar { padding: 0 0 6px; border: 0; background: none; }
 .calculator-body .calc-landform-controls { padding-block: 5px; }
 .calculator-body .calc-table-wrap { max-height: min(44dvh, 360px); }
 
-.terminator-filter { display: grid; gap: 3px; margin-top: 3px; }
-.terminator-filter input { width: 4.4em; }
-.terminator-filter select { width: min(100%, 235px); }
+#label-terminator-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#label-terminator-controls > label { white-space: nowrap; }
+.terminator-filter:not([hidden]) { display: contents; }
+.terminator-filter label { display: inline-flex; flex-direction: row; align-items: center; gap: 2px; white-space: nowrap; }
+.terminator-filter input { width: 3.4em; }
+.terminator-filter select { flex: 1 0 106px; min-width: 0; width: 0; }
 .calc-word { color: var(--ink-dim); }
 .calc-error.disabled { opacity: .55; }
 .calc-error {
@@ -3289,7 +3378,7 @@ h2 .mini.curve-open:hover {
   justify-content: center;
   gap: 6px;
 }
-.birthday-caption .birthday-save { padding: 0 4px; font-size: 9px; }
+.birthday-caption .birthday-save { padding: 0 4px; font-size: 9px; border-color: #d4ad56; }
 
 /* 全月面标题栏的两个镜像按钮：小，但保留文字，避免只靠图标猜方向。 */
 .disk-mirror { font-size: 10px; padding: 1px 5px; }

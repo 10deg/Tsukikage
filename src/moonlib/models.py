@@ -1624,6 +1624,19 @@ class MoonRenderSettings:
     """Use a photographic exposure curve during the umbral phase of an eclipse."""
     eclipse_photo_strength: float = 1.0
     """Strength of the photographic exposure curve, from 0 to 1."""
+    eclipse_model: str = "classic"
+    """Umbrelume, a simple image overlay, or the legacy classic illumination."""
+    eclipse_aerosol: str = "opac"
+    eclipse_ozone_du: float = 300.0
+    eclipse_aod550: float = 0.013
+    eclipse_rh: float = 0.5
+    eclipse_ev: float = 9.5
+    """Umbrelume exposure in stops relative to the uneclipsed lunar surface."""
+
+    ECLIPSE_AEROSOLS = (
+        "opac", "opac-ft", "none", "calibrated:feb1990", "calibrated:june2011",
+        "calibrated:dec2011", "calibrated:hst2019",
+    )
 
     def __post_init__(self) -> None:
         # Accept the string spellings so callers coming from JSON do not have
@@ -1639,6 +1652,21 @@ class MoonRenderSettings:
         if not 0.0 <= strength <= 1.0:
             raise MoonlibError("eclipse_photo_strength must be between 0 and 1.")
         object.__setattr__(self, "eclipse_photo_strength", strength)
+        if self.eclipse_model not in ("classic", "umbrelume", "simple"):
+            raise MoonlibError(f"Unknown eclipse model: {self.eclipse_model!r}.")
+        if self.eclipse_aerosol not in self.ECLIPSE_AEROSOLS:
+            raise MoonlibError(f"Unknown eclipse aerosol preset: {self.eclipse_aerosol!r}.")
+        for name, low, high in (
+            ("eclipse_ozone_du", 0.0, 600.0), ("eclipse_aod550", 0.0, 0.2),
+            ("eclipse_rh", 0.5, 0.99), ("eclipse_ev", -4.0, 20.0),
+        ):
+            try:
+                value = float(getattr(self, name))
+            except (TypeError, ValueError) as exc:
+                raise MoonlibError(f"{name} must be between {low} and {high}.") from exc
+            if not low <= value <= high or (name == "eclipse_aod550" and 0 < value < 0.001):
+                raise MoonlibError(f"Invalid {name}: {value}.")
+            object.__setattr__(self, name, value)
         if self.mirror not in ("none", "horizontal", "vertical"):
             raise MoonlibError(
                 "mirror must be 'none', 'horizontal' or 'vertical'; "
@@ -1693,6 +1721,11 @@ class MoonRender:
 
     disk_alpha: Optional[Any] = None
     """Optional full-disk pixel coverage, as a uint8 alpha plane."""
+    eclipse_overlay: Optional[Any] = None
+    """Optional display masks for dimming and the two shadow boundaries.
+
+    Only present for a simple eclipse. The separate I/F planes remain physical.
+    """
 
     @property
     def height(self) -> int:

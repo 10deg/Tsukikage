@@ -1488,6 +1488,7 @@ def process_photograph(
     gamma: float = 1.0,
     tone: str = "srgb",
     eclipse_hdr_strength: float = 0.0,
+    eclipse_highlight_strength: float = 0.0,
     rotation_deg: float = 0.0,
     mirror: str = "none",
     noise_photons: Optional[float] = None,
@@ -1546,6 +1547,8 @@ def process_photograph(
         camera forces ``saturation`` to zero.
     eclipse_hdr_strength
         Mix of the eclipse photographic curve after optical and sensor processing.
+    eclipse_highlight_strength
+        Strength of the spectral eclipse model's highlight shoulder.
 
     Notes
     -----
@@ -1622,6 +1625,7 @@ def process_photograph(
     display = apply_tone_mapping(
         total, tone=tone, auto_exposure=False, exposure_ev=0.0,
         eclipse_hdr_strength=eclipse_hdr_strength,
+        eclipse_highlight_strength=eclipse_highlight_strength,
     )
     return finish_image(
         display,

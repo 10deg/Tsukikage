@@ -4,6 +4,11 @@
 Tsukikage 以 **MIT** 许可发布（见 [`LICENSE`](LICENSE)），不包含任何 GPL 代码，
 也不因借鉴而受 GPL 约束。
 
+## 月食与天空模型
+
+- 月食模拟基于 LoveDaisy 的 [Umbrelume](https://github.com/LoveDaisy/Umbrelume) 光谱模型和离线数据。参见 [MIT 许可](src/moonlib/data/umbrelume/LICENSE) 和 [数据来源](src/moonlib/data/umbrelume/SOURCES.md)。
+- 真实天空模拟使用 Jiajie Zhang 的 [Cerulea](https://github.com/LoveDaisy/Cerulea/tree/867a433adc24285b29eea9a76bfc02702ff97421) 天空场景数据与显示代码。参见 [MIT 许可](web/static/cerulea/LICENSE)。
+
 ## MoonLabeler（Fluorine7）— 标注避让算法思路
 
 - 来源：<https://github.com/Fluorine7/MoonLabeler>，**GPL**，作者 Fluorine7。
