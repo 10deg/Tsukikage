@@ -986,7 +986,7 @@ button.map-detail-toggle::before { order: 1; }
   color: var(--text);
 }
 .projection-field > :is(span, select) { font-size: 13px; font-weight: 650; }
-.projection-field select { min-height: 28px; }
+#projection { min-height: 28px; border-color: #e2b96e; }
 #map-display > .field:has(output) { grid-template-columns: 4.5em minmax(0, 1fr) 3.5em; }
 #map-display output { text-align: right; font-size: var(--ui-small); color: var(--ink); }
 #map-display input[type="range"] { height: 18px; cursor: ew-resize; }
