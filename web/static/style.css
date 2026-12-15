@@ -643,20 +643,6 @@ h2 .en { font-size: 10px; }
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
-/* The distance carries both origins on one line; wrapping it would read as two
-   separate quantities. */
-.readout #mi-dist { white-space: nowrap; }
-/* One letter per origin: 站 = topocentric (from the site), 地 = geocentric.
-   Only the quantities where the two actually differ carry one, and the two
-   colours keep them apart at a glance. */
-.ref {
-  font-style: normal;
-  font-size: 9px;
-  color: var(--warn);
-  margin-right: 3px;
-  vertical-align: .3em;
-}
-.ref-geo { color: var(--accent); }
 
 /* Date/time and its time zone read as one row: they are two halves of the same
    instant, and they have to be the same height to look like one row. */
@@ -826,7 +812,7 @@ button[aria-pressed="true"] {
   background: rgba(15, 17, 22, .74);
   white-space: nowrap;
 }
-.view-3d[aria-pressed="true"], .view-occultation[aria-pressed="true"] {
+.view-3d[aria-pressed="true"] {
   border-color: #ffd666;
   background: rgba(255, 214, 102, .16);
   color: #ffe6a3;
@@ -3272,8 +3258,8 @@ h2 .mini.curve-open:hover {
 /* 生日那天的月亮：按计算器布局，左信息 / 中双图 / 右信息。 */
 .experiment-birthday { overflow: hidden; }
 .birthday-body {
-  --birthday-left: 18%;
-  --birthday-right: 18%;
+  --birthday-left: 16%;
+  --birthday-right: 16%;
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
@@ -3406,17 +3392,18 @@ h2 .mini.curve-open:hover {
 }
 
 /* 生日读数用逐行 flex，而不是 dl 栅格：中文标签在任何窄栏都不会竖排。 */
-.birthday-readout { display: flex; flex-direction: column; gap: 2px; }
+.birthday-readout { display: flex; flex-direction: column; gap: 1px; }
 .birthday-row {
+  line-height: 1.35;
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   white-space: nowrap;
   font-size: 10.5px;
 }
 .birthday-label {
-  flex: 0 0 7.4em;
+  flex: 0 0 auto;
   min-width: 0;
   color: var(--ink-dim);
   white-space: nowrap;
@@ -3426,9 +3413,8 @@ h2 .mini.curve-open:hover {
 .birthday-value {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--ink);
   text-align: right;
   font-variant-numeric: tabular-nums;

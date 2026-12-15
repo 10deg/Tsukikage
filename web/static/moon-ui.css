@@ -205,7 +205,7 @@ html[data-ui] :is(#disk-save, #download, #sky-save, #curve-save, #naked-eye-save
 }
 html[data-ui] .moon-bar :is(#annotate, #labels-toggle)[aria-pressed="true"],
 html[data-ui] body:has(#eclipse-photo-hdr:checked) #eclipse-toggle[aria-pressed="true"],
-html[data-ui] :is(#map-measure, #measure-tool, #viewpoint, #occultation-track)[aria-pressed="true"],
+html[data-ui] :is(#map-measure, #measure-tool, #viewpoint)[aria-pressed="true"],
 html[data-ui] #map-display .switch-chip[data-on="true"]:has(#low-sun-static),
 html[data-ui] #label-classes .cls-chip[data-state="emphasis"] {
   color: var(--gold);

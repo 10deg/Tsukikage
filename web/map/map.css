@@ -699,13 +699,25 @@ button.map-detail-toggle::before { order: 1; }
 .right-actions {
   flex: none;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  container-type: inline-size;
   gap: 5px;
   padding: 6px 8px;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
-.right-actions button { flex: 1 0 auto; padding: 4px 3px; font-size: 11px; white-space: nowrap; }
+.right-actions button {
+  min-height: 28px;
+  padding: 3px 2px;
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.4;
+}
+.right-actions button:disabled { color: var(--faint); cursor: default; }
+@container (max-width: 168px) {
+  .right-actions button { font-size: 11px; padding-inline: 1px; }
+}
 
 .map-window[data-map-window="left"] .grid2 {
   display: grid;

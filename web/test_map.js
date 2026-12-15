@@ -213,7 +213,7 @@ function buildDom(source) {
 }
 
 /* ── canvas, images, network ────────────────────────────────────────────── */
-const drawn = { texts: [], arcs: 0, lines: 0, fills: 0 };
+const drawn = { texts: [], arcs: 0, lines: 0, fills: 0, goldStrokes: 0 };
 function context2d() {
   const ctx = {
     canvas: null,
@@ -221,7 +221,8 @@ function context2d() {
     setTransform() {}, clearRect() {}, fillRect() {}, strokeRect() {},
     beginPath() {}, closePath() {}, moveTo() { drawn.lines += 1; }, lineTo() { drawn.lines += 1; },
     arc() { drawn.arcs += 1; }, ellipse() {}, fill() { drawn.fills += 1; },
-    stroke() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
+    stroke() { if (this.strokeStyle === '#ffda85') drawn.goldStrokes += 1; },
+    save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
     setLineDash() {}, drawImage() {}, clip() {}, rect() {},
     createImageData: (w, h) => ({ data: new Uint8ClampedArray(Math.max(4, w * h * 4)), width: w, height: h }),
     getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(Math.max(4, w * h * 4)), width: w, height: h }),
@@ -1548,7 +1549,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   console.log('');
   console.log('中英 names and selection-stable captions');
   {
-    const saved = { language: T.state.language, craterSuffix: T.state.craterSuffix };
+    const saved = { language: T.state.language, craterSuffix: T.state.craterSuffix,
+      satelliteFull: T.state.satelliteFull };
     const feature = {
       class: 'crater', name_en: 'Abbe', name_zh: '阿贝', name: '', lon: 0, lat: 0,
       diameter_km: 64,
@@ -1575,8 +1577,142 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     T.state.craterSuffix = true;
     check('and the suffix goes after the letter, not before it',
       T.featureName(satellite) === '克拉维斯 P坑', T.featureName(satellite));
-    T.state.language = saved.language;
-    T.state.craterSuffix = saved.craterSuffix;
+    for (const [name_en, name_zh, caption] of [
+      ['Spitzbergen A', '斯匹次卑尔根A坑', '斯匹次卑尔根 A'],
+      ['Plato KA', '柏拉图KA', '柏拉图 KA'],
+      ['Pentland DA', '彭特兰坑 DA', '彭特兰 DA'],
+      ['Abbe H', '阿贝  H坑', '阿贝 H'],
+    ]) {
+      const row = {class: 'crater', name_en, name_zh};
+      T.state.craterSuffix = false;
+      check(name_en + ' has exactly one space before its suffix', T.featureName(row) === caption);
+      T.state.craterSuffix = true;
+      check(name_en + ' preserves spacing with 坑 enabled', T.featureName(row) === caption + '坑');
+      T.state.satelliteFull = false;
+      check(name_en + ' still abbreviates to its full suffix', T.featureName(row) === name_en.split(' ').pop());
+      T.state.satelliteFull = true;
+    }
+    const impact = {
+      class: 'statio', name_en: 'APOLLO 15 S IV B', name_zh: '阿波罗15号S-IVB撞击点',
+    };
+    T.state.satelliteFull = false;
+    const spitzbergen = {class: 'crater', name_en: 'Spitzbergen A', name_zh: '斯匹次卑尔根A坑'};
+    check('search keeps full Chinese names with one space independent of caption mode',
+      T.searchName(spitzbergen) === '斯匹次卑尔根 A坑（Spitzbergen A）'
+      && T.searchName(satellite) === '克拉维斯坑 P（Clavius P）'
+      && T.searchName({class: 'crater', name_en: 'Plato KA', name_zh: '柏拉图KA'}) === '柏拉图 KA（Plato KA）');
+    check('letter mode abbreviates only craters, leaving impact sites intact',
+      T.featureName(satellite) === 'P' && T.featureName(impact) === impact.name_zh);
+    T.state.language = 'both';
+    check('bilingual search uses the same spacing and leaves impact sites alone',
+      T.searchName(spitzbergen) === '斯匹次卑尔根 A坑·Spitzbergen A'
+      && T.searchName(impact) === impact.name_zh + '·' + impact.name_en);
+    check('impact sites keep both names in letter mode',
+      T.featureName(impact) === impact.name_zh + '·' + impact.name_en);
+    for (const [group, name] of [['statio', 'APOLLO 15 LM'],
+      ['libration', 'LT40 Einstein A'], ['lunar100', '61 Mösting A']]) {
+      check(group + ' names ending in capitals are preserved',
+        T.featureName({ class: group, name_en: name }) === name);
+    }
+    Object.assign(T.state, saved);
+  }
+  {
+    const saved = {...T.state};
+    const button = dom.byId['highlight-related'];
+    const primary = {id: 10, class: 'crater', name_en: 'Alpha', family_id: 'Alpha',
+      lon: 0, lat: 0, diameter_km: 90};
+    const satellite = {...primary, id: 11, name_en: 'Alpha B', name_zh: '阿尔法B坑', lon: 6, diameter_km: 3};
+    const distant = {...satellite, id: 12, name_en: 'Alpha C', lon: 125};
+    const other = {...primary, id: 21, name_en: 'Beta', family_id: 'Beta', lon: -11};
+    const original = [primary, other];
+    Object.assign(T.state, {
+      labels: true, active: new Set(['crater']), emphasis: new Set(), language: 'en',
+      projection: 'equirect', width: 1200, height: 800, zoom: 3, scale: 1,
+      centerLon: 0, centerLat: 0, mercY: 0, features: original, density: {crater: 0},
+      satellites: false, outlines: false, outlineStyle: 'none', labelColour: false,
+    });
+    const payload = {ok: true, json: async () => ({features: [{...primary}, satellite, distant]})};
+    sandbox.fetch = (url, options) => url === '/api/map/crater-family?id=Alpha'
+      ? Promise.resolve(payload) : fakeFetch(url, options);
+    T.selectFeature({class: 'statio', name_en: 'Alpha A', lat: 0, lon: 0});
+    check('a landing site cannot start a crater group', button.disabled);
+    T.selectFeature(primary);
+    check('a grouped crater enables the new action', !button.disabled
+      && button.getAttribute('aria-pressed') === 'false' && !html.includes('light-from-map'));
+    drawn.goldStrokes = 0;
+    button.fire('click');
+    await wait(0);
+    const names = () => T.state.labelHits.map(hit => hit.feature.name_en).sort().join(',');
+    check('only visible members appear once even at zero density and without satellite labels',
+      names() === 'Alpha,Alpha B' && button.getAttribute('aria-pressed') === 'true', names());
+    check('temporary rims and names override hidden outlines and monochrome labels',
+      drawn.goldStrokes >= 2 && T.labelTextColourFor(primary) === '#ffda85'
+      && T.labelTextColourFor(satellite) === '#ffda85');
+    const point = T.lonlatToScreen(satellite.lon, satellite.lat);
+    check('a temporary satellite can be picked', T.featureAt(point.x, point.y) === satellite);
+    T.selectFeature(satellite);
+    check('the Chinese field uses the spaced catalogue name even with English captions',
+      dom.byId['selection-info'].querySelector('dd').textContent === '阿尔法 B坑'
+      && satellite.name_zh === '阿尔法B坑');
+    check('switching within the group keeps the highlights', names() === 'Alpha,Alpha B');
+    T.state.zoom = 6;
+    T.state.centerLon = 7;
+    T.render();
+    check('a partial parent rim survives when its centre leaves the frame',
+      T.lonlatToScreen(0, 0).x < 0 && names() === 'Alpha,Alpha B');
+    T.state.centerLon = 125;
+    T.render();
+    check('panning brings new group members into view and updates the count',
+      names() === 'Alpha C' && dom.byId['feature-count'].textContent.includes('1 个同组名称'));
+    T.state.centerLon = 0;
+    T.state.zoom = 3;
+    button.fire('click');
+    check('closing removes temporary members without changing the viewport list or settings',
+      !T.state.family && !names() && T.state.features === original && !T.state.satellites
+      && !T.state.outlines && T.state.density.crater === 0 && !T.state.labelColour);
+    button.fire('click');
+    await wait(0);
+    check('starting on a satellite restores its parent', names() === 'Alpha,Alpha B');
+    const stage = dom.byId['map-stage'];
+    const blank = (type, x = 110, button = 0) => stage.fire(type, {
+      target: dom.byId['map-canvas'], button, pointerId: 9, clientX: x, clientY: 410,
+    });
+    blank('pointerdown', 110, 1);
+    blank('pointerup', 110, 1);
+    blank('pointerdown');
+    blank('pointercancel');
+    check('middle clicks and cancelled presses keep the selection and family',
+      T.state.selected === satellite && !!T.state.family);
+    blank('pointerdown');
+    blank('pointermove', 140);
+    blank('pointermove');
+    blank('pointerup');
+    check('a pan returning to its starting point does not clear highlights',
+      T.state.selected === satellite && !!T.state.family);
+    blank('pointerdown');
+    check('a press on empty ground waits for release', !!T.state.family);
+    blank('pointerup', 111);
+    check('a blank click clears the selection, highlights and temporary captions',
+      !T.state.selected && !T.state.family && !names() && button.disabled
+      && dom.byId['selection-info'].textContent === '未选中地貌');
+    T.selectFeature(primary);
+    blank('pointerdown');
+    blank('pointerup');
+    check('a blank click also clears an ordinary selection', !T.state.selected);
+    T.selectFeature(primary);
+    button.fire('click');
+    await wait(0);
+    T.selectFeature(other);
+    check('selecting another family drops the previous layout',
+      !T.state.family && !names() && !button.disabled);
+    T.selectFeature(primary);
+    button.fire('click');
+    dom.byId['clear-selection'].fire('click');
+    await wait(0);
+    check('late group responses cannot undo a cleared selection',
+      !T.state.family && !names() && button.disabled && button.getAttribute('aria-pressed') === 'false');
+    sandbox.fetch = fakeFetch;
+    Object.assign(T.state, saved);
   }
   {
     /* A click selects; it must not re-run avoidance.  The selected name used
@@ -1657,6 +1793,16 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('a large formation whose centre left the view keeps its caption',
       T.state.labelHits.some((hit) => hit.feature === huge),
       JSON.stringify(T.state.labelHits.map((hit) => hit.feature.name_en)));
+    T.state.layers = { feature_classes: ['crater', 'statio'] };
+    T.state.active = new Set(['crater', 'statio']);
+    T.state.satellites = false;
+    const site = { class: 'statio', name_en: 'APOLLO 15 S IV B',
+      lon: 0, lat: 0, diameter_km: 1 };
+    T.state.features = [site, { class: 'crater', name_en: 'Clavius P',
+      lon: -20, lat: 0, diameter_km: 50 }];
+    T.drawFeatures();
+    check('hiding satellite craters leaves the impact site on the map',
+      T.state.labelHits.length === 1 && T.state.labelHits[0].feature === site);
     Object.assign(T.state, saved);
   }
   {

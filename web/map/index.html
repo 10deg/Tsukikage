@@ -17,7 +17,7 @@
     <div class="brand moon-bar" title="Tsukikage">
       <img class="moon-mark" src="/static/tsukikage-logo.png" alt="">
       <h1>月面地图</h1>
-      <span class="map-version" id="map-version">1.3.1</span>
+      <span class="map-version" id="map-version">1.3.2</span>
       <button class="map-icon-button ghost" type="button" id="map-layout-reset" title="恢复默认工作区布局" aria-label="恢复默认工作区布局">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM8 5v14m8-14v14"/></svg>
       </button>
@@ -710,10 +710,11 @@
         </div>
 
         <div class="right-actions" id="right-actions">
-          <button class="ghost mini" id="map-copy-link" title="复制带当前视角坐标的链接">复制视图链接</button>
-          <button id="copy-coords" title="复制鼠标所在位置的月面坐标">复制坐标</button>
-          <button id="clear-selection" title="取消当前选中的地貌">取消选中</button>
-          <button id="light-from-map" title="把观测点设为当前地图中心">中心设为观测点</button>
+          <button type="button" id="map-copy-link" title="复制带当前视角坐标的链接">复制视图链接</button>
+          <button type="button" id="copy-coords" title="复制鼠标所在位置的月面坐标">复制坐标</button>
+          <button type="button" id="clear-selection" title="取消当前选中的地貌">取消选中</button>
+          <button type="button" id="highlight-related" aria-pressed="false" disabled
+                  title="请选择有同组地貌的主坑或卫星坑">高亮相关地貌</button>
         </div>
       </div>
     </section>

@@ -79,7 +79,8 @@ const $ = (id) => document.getElementById(id);
 
 /** The IAU letter of a satellite crater, or an empty string. */
 function satelliteLetter(feature) {
-  const match = /\s([A-Z]{1,2})$/.exec(String(feature && feature.name_en || '').trim());
+  if (feature?.class !== 'crater') return '';
+  const match = /\s([A-Z]{1,2})$/.exec(String(feature.name_en || '').trim());
   return match ? match[1] : '';
 }
 
@@ -91,20 +92,12 @@ function craterish(feature) {
     && /crater\s*$/i.test(String(feature.note || ''));
 }
 
-/** A crater name without its class word, letter still in place.
- *
- * The catalogue writes a satellite as "克拉维斯坑P" (坑 before the letter), so
- * dropping only a trailing 坑 left "克拉维斯坑P" on screen and then produced
- * "克拉维斯坑P坑" when the suffix was switched on.  Accept the class word at
- * either position and always put the letter last.
- */
-function craterCaptionText(text) {
-  const raw = String(text || '').trim();
-  const match = /坑\s*([A-Z])?\s*$/.exec(raw);
-  if (!match) return raw;
-  const base = raw.slice(0, match.index).trim();
-  const letter = match[1];
-  return letter ? `${base} ${letter}` : base;
+/** Normalize 坑A, A坑 and bare A/KA using the official satellite suffix. */
+function craterCaptionText(text, letter) {
+  const name = text.trim().replace(/坑$/, '').trimEnd();
+  if (!letter || !name.endsWith(letter)) return name;
+  const base = name.slice(0, -letter.length).trimEnd().replace(/坑$/, '').trimEnd();
+  return base ? `${base} ${letter}` : name;
 }
 
 /** The name a label carries, in the current language and label modes.
@@ -119,15 +112,14 @@ function featureName(feature) {
   if (feature.class === 'lunar100') {
     return feature.name_en || feature.name || '';
   }
-  if (satelliteLetter(feature) && !state.satelliteFull) {
-    return satelliteLetter(feature);
-  }
+  const letter = satelliteLetter(feature);
+  if (letter && !state.satelliteFull) return letter;
   const zh = String(feature.name_zh || '').trim();
   const en = String(feature.name_en || feature.name || '').trim();
   if (state.language === 'en') return en || zh;
   let chinese = zh || en;
   if (craterish(feature)) {
-    chinese = craterCaptionText(chinese);
+    chinese = craterCaptionText(chinese, letter);
     if (state.craterSuffix) chinese = `${chinese}坑`;
   }
   if (state.language === 'both') {
@@ -136,17 +128,15 @@ function featureName(feature) {
   return chinese;
 }
 
-/** The full name a search result and the selection panel should show. */
-function featureFullName(feature) {
-  if (!feature) return '';
-  if (feature.class === 'lunar100') {
-    return feature.name_en || feature.name || '';
-  }
+/** Keep the catalogue's 坑 position in search results and the Chinese field. */
+function catalogueChineseName(feature) {
   const zh = String(feature.name_zh || '').trim();
-  const en = String(feature.name_en || feature.name || '').trim();
-  if (state.language === 'en') return en || zh;
-  if (state.language === 'both' && zh && en && zh !== en) return `${zh}·${en}`;
-  return zh || en;
+  const letter = satelliteLetter(feature);
+  if (!letter) return zh;
+  const suffix = zh.endsWith('坑') ? letter + '坑' : letter;
+  if (!zh.endsWith(suffix)) return zh;
+  const base = zh.slice(0, -suffix.length).trimEnd();
+  return base ? `${base} ${suffix}` : zh;
 }
 
 /** A search result: Chinese name, with the original English in parentheses. */
@@ -155,7 +145,7 @@ function searchName(feature) {
   if (feature.class === 'lunar100') {
     return feature.name_en || feature.name || '';
   }
-  const zh = String(feature.name_zh || '').trim();
+  const zh = catalogueChineseName(feature);
   const en = String(feature.name_en || '').trim();
   if (state.language === 'en') return en || zh || feature.name || '';
   if (zh && en && zh !== en) {
@@ -243,6 +233,7 @@ const state = {
   featureSeq: 0,
   featureTimer: null,
   selected: null,
+  family: null,
   textDrag: null,
   labelShift: {},
   textTracks: {},
@@ -2811,6 +2802,7 @@ function render() {
   if (state.marks.graticule) drawGraticule();
   drawLightingOverlay();
   drawFeatures();
+  if (state.family?.members) updateFeatureCount();
   drawManualMarks();
   if (!state.fullscreen) drawMapMeasure();
   drawScaleBar();
@@ -4436,7 +4428,10 @@ function outlineOnScreen(feature, margin) {
  */
 function visibleOutlineAnchor(feature, margin) {
   const outline = feature && feature.outline;
-  const segments = outline && projectOutlineSegments(outline, true);
+  // A circular rim can enter a close-up even when the crater centre is outside.
+  const segments = isRelated(feature) && (!outline || outline.kind === 'circle')
+    ? featureRimSegments(feature)?.segments
+    : outline && projectOutlineSegments(outline, true);
   if (!segments) return null;
   const middleX = state.width / 2;
   const middleY = state.height / 2;
@@ -4479,21 +4474,41 @@ function nearestVisibleOutlinePoint(a, b, pad = 12) {
 }
 
 /** Font size for the map's names, or the reader's typed value. */
-function labelFontPx() {
+function labelFontPx(automatic = 9) {
   const typed = Number(state.labelFont);
   // 1.7.6: the automatic size is two points smaller; a typed size is the
   // reader's own choice and is left alone.
-  return Number.isFinite(typed) && typed >= 6 ? Math.min(64, typed) : 9;
+  return Number.isFinite(typed) && typed >= 6 ? Math.min(64, typed) : automatic;
 }
 
-/** Is this feature drawn as highlighted: selected, or in an emphasized class? */
+// Family members come from a separate query. Never insert them into the
+// ordinary viewport list, which may refresh while highlighting is active.
+function isRelated(feature) {
+  return !!state.family?.members && feature?.family_id === state.family.id;
+}
+
+function displayFeatures() {
+  if (!state.family?.members) return state.features;
+  if (!state.labels) return state.family.members;
+  return state.family.members.concat(state.features.filter(feature => !isRelated(feature)));
+}
+
+function emphasisRank(feature) {
+  if (isRelated(feature)) return 2;
+  return state.emphasis.has(feature.class) ? 1 : 0;
+}
+
+function isSelected(feature) {
+  return feature === state.selected || (feature.id != null && feature.id === state.selected?.id);
+}
+
 function featureHighlighted(feature) {
-  return !!feature && (state.selected === feature
-    || state.emphasis.has(feature.class));
+  return !!feature && (isSelected(feature) || emphasisRank(feature) > 0);
 }
 
 /** A class colour, or one text colour for every name. */
 function labelColourFor(feature) {
+  if (isRelated(feature)) return '#ffda85';
   if (!state.labelColour) return state.textColor || '#eef2ff';
   return LAYER_COLORS[feature.class] || '#c9d4e6';
 }
@@ -4504,6 +4519,7 @@ function labelColourFor(feature) {
  *  distinction, not a second category colour.
  */
 function labelTextColourFor(feature) {
+  if (isRelated(feature)) return labelColourFor(feature);
   if (state.labelColour && feature && feature.class === 'crater'
       && !satelliteLetter(feature)) {
     // Brighter and cooler than the satellite's class blue, without losing the
@@ -4555,7 +4571,7 @@ function labelFontFor(feature) {
     // The reader's 字号强调 is the parent-minus-satellite difference in points;
     // the pair stays centred on the base size.
     const emphasis = Math.max(0, Number(state.craterEmphasis) || 0);
-    return Math.max(6, labelFontPx()
+    return Math.max(6, labelFontPx(isRelated(feature) ? 11 : 9)
       + (satelliteLetter(feature) ? -0.5 * emphasis : 0.5 * emphasis));
   }
   const tier = labelTier(feature);
@@ -4574,6 +4590,7 @@ function labelFontFor(feature) {
  * anything else would be a different page from the one just opened.
  */
 function resetLabelSettings() {
+  clearFamily();
   const setValue = (id, value) => {
     const node = $(id);
     if (!node) return;
@@ -4651,7 +4668,7 @@ function resetLabelSettings() {
   }
   updateLayerHint();
   refreshFeatures();
-  render();
+  refreshCraterCaptions();
 }
 
 //: The caption boxes of the last full layout pass.  Selecting a feature is a
@@ -4664,36 +4681,37 @@ function drawFeatures() {
   state.labelHits = [];
   const reuse = selectionOnlyLayout && Array.isArray(labelPlacements);
   selectionOnlyLayout = false;
-  if (!state.labels) return;
   const classes = new Set(activeFeatureClasses());
-  if (!classes.size) return;
+  if ((!state.labels || !classes.size) && !state.family?.members) return;
   const visible = [];
-  for (const feature of state.features) {
-    if (!classes.has(feature.class)) continue;
-    if (!state.satellites && satelliteLetter(feature)) continue;
+  for (const feature of displayFeatures()) {
+    const rank = emphasisRank(feature);
+    const related = rank === 2;
+    if (!related && (!classes.has(feature.class)
+        || (!state.satellites && satelliteLetter(feature))
+        || Number(state.density[feature.class] ?? 1) <= 0)) continue;
     const tier = labelTier(feature);
-    const emphasized = state.emphasis.has(feature.class);
-    if (Number(state.density[feature.class] ?? 1) <= 0) continue;
     const pixels = featurePixels(feature);
     const centreVisible = pixels.screen.visible !== false && insideScreen(pixels.screen, 0);
-    const anchor = centreVisible ? null : visibleOutlineAnchor(feature, 30);
+    const anchor = centreVisible ? null : visibleOutlineAnchor(feature, related ? 0 : 30);
     if (!centreVisible && !anchor) continue;
     visible.push({
       feature, ...pixels, tier, anchor,
       partial: !centreVisible && !!anchor,
-      emphasized,
+      rank, related,
     });
   }
-  const keep = densityGateSet(visible.map(item => item.feature));
+  const ordinary = state.family?.members ? visible.filter(item => !item.related) : visible;
+  const keep = densityGateSet(ordinary.map(item => item.feature));
   // Broad formations can share the view, such as two rings of the same basin.
   // Keep their names when each takes up a substantial part of the viewport.
   const majorDiameter = Math.min(state.width, state.height) / 3;
-  const items = visible.filter(item => densityPasses(item.feature, keep,
+  const items = visible.filter(item => item.related || densityPasses(item.feature, keep,
     Boolean(item.feature.outline) && item.diameterPx >= majorDiameter));
   // Emphasized classes are painted last so their markers sit above every
   // ordinary class; within each group the old tier/size order is unchanged.
   const markerItems = [...items].sort((left, right) =>
-    Number(left.emphasized) - Number(right.emphasized)
+    left.rank - right.rank
     || left.tier - right.tier
     || right.feature.diameter_km - left.feature.diameter_km);
   for (const item of markerItems) drawFeatureMarker(item);
@@ -4713,27 +4731,37 @@ function drawFeatures() {
     return;
   }
   state.textTracks = {};
-  labelPlacements = [];
   const painted = [];
   const occupied = [];
+  // Try to keep neighbouring crater centres clear. If the group is too
+  // crowded, give names priority over these extra exclusion boxes.
+  const centres = state.family?.members && labelAvoidanceEnabled()
+    ? items.filter(item => item.related && !item.partial).map(item => {
+      const r = clamp(item.diameterPx / 2, 3, 14);
+      const {x, y} = item.screen;
+      return {feature: item.feature, left: x - r, right: x + r, top: y - r, bottom: y + r};
+    }) : [];
   // Higher tiers reserve their captions first.  Within a tier, larger features
   // go first and avoid only the captions already placed in that or a higher
   // tier, so one weight class does not erase the rest of its own class.
   // Labels of emphasized classes are placed first: they reserve their space
   // before the ordinary captions, and the ordinary ones then avoid them.
   const labelItems = [...items].sort((left, right) =>
-    Number(right.emphasized) - Number(left.emphasized)
+    right.rank - left.rank
+    || (left.related ? Number(isSelected(right.feature)) - Number(isSelected(left.feature)) : 0)
     || left.tier - right.tier
     || right.feature.diameter_km - left.feature.diameter_km);
   for (const item of labelItems) {
     if (item.tier === 0) continue;
     // The selected feature's name is part of the selection, so it is placed
     // even when the avoidance pass would have skipped it.
-    const chosen = item.feature === state.selected;
-    const placement = layoutFeatureLabel(item, occupied, chosen);
+    const chosen = isSelected(item.feature);
+    const avoid = item.related && centres.length
+      ? occupied.concat(centres.filter(box => box.feature !== item.feature)) : occupied;
+    let placement = layoutFeatureLabel(item, avoid, chosen && avoid === occupied);
+    if (!placement && avoid !== occupied) placement = layoutFeatureLabel(item, occupied, chosen);
     if (!placement) continue;
     painted.push(placement);
-    labelPlacements.push(placement);
     const box = placement.box;
     state.labelHits.push({
       feature: item.feature,
@@ -4748,7 +4776,6 @@ function drawFeatures() {
     const placement = layoutFeatureLabel(item, [], true);
     if (!placement) continue;
     painted.push(placement);
-    labelPlacements.push(placement);
     const box = placement.box;
     state.labelHits.push({
       feature: item.feature,
@@ -4757,10 +4784,8 @@ function drawFeatures() {
   }
   // Paint the ordinary captions first and the emphasized class last, so an
   // emphasized name is literally on top as well as first in the layout.
-  const emphasizedPlacement = (placement) => !!placement.feature
-    && state.emphasis.has(placement.feature.class);
-  painted.sort((left, right) =>
-    Number(emphasizedPlacement(left)) - Number(emphasizedPlacement(right)));
+  painted.sort((left, right) => emphasisRank(left.feature) - emphasisRank(right.feature));
+  labelPlacements = painted;
   for (const placement of painted) paintFeatureLabel(placement);
 }
 
@@ -4911,7 +4936,7 @@ function drawFeatureOutline(item) {
     // 大型撞击盆地: the IAU download has no basin polygons, so the circle
     // comes from the gazetteer diameter as it always did.  Without this the
     // class lost its ring when the catalogue outline became the first choice.
-    if (feature.class !== 'basin') return false;
+    if (feature.class !== 'basin' && !item.related) return false;
     const ring = featureRimSegments(feature);
     if (!ring) return false;
     strokeRim(ring.segments, feature);
@@ -4934,7 +4959,7 @@ function drawFeatureOutline(item) {
     const radiusKm = Number(outline.radius_km) || 0;
     if (!(radiusKm > 0)) return false;
     const apparent = item.kmPerPixel > 0 ? (radiusKm * 2) / item.kmPerPixel : 0;
-    if (apparent < 2.4) return false;   // a two-pixel circle is just noise
+    if (!item.related && apparent < 2.4) return false;
     const rim = featureRimSegments({
       lon: feature.lon, lat: feature.lat, diameter_km: radiusKm * 2,
     });
@@ -4953,7 +4978,7 @@ function drawFeatureOutline(item) {
 function strokeRim(segments, feature) {
   // 彩色: the stroke follows the feature's class colour, the same one the name
   // uses; with 彩色 off the dedicated outline colour is the reader's choice.
-  const colour = state.labelColour
+  const colour = (isRelated(feature) || state.labelColour)
     ? labelColourFor(feature)
     : (state.outlineColor || labelColourFor(feature));
   const highlight = featureHighlighted(feature);
@@ -5301,8 +5326,8 @@ function drawFeatureMarker(item) {
   ctx.save();
   // 轮廓: the catalogue's own shape — circle, traced path or ring.  A feature
   // with no outline keeps its marker so it is still locatable.
-  if (state.outlines && (state.roundOutlines || feature.outline
-      || feature.class === 'basin') && state.outlineStyle !== 'none') {
+  if (item.related || (state.outlines && (state.roundOutlines || feature.outline
+      || feature.class === 'basin') && state.outlineStyle !== 'none')) {
     rimDrawn = drawFeatureOutline(item);
   }
   if (feature.class === 'statio') {
@@ -5361,18 +5386,21 @@ function drawFeatureMarker(item) {
  *  so the neighbours keep their places.
  */
 function layoutFeatureLabel(item, occupied, force = false) {
-  const { feature, radius } = item;
+  const { feature } = item;
+  // The globe's hit target is larger than its rim. Attach group leaders to
+  // the projected rim, not to that target.
+  const radius = item.related ? item.diameterPx / 2 : item.radius;
   const screen = item.anchor || item.screen;
   const text = featureName(feature);
   if (!text) return null;
   const zoom = viewZoom();
   const pointVisible = POINT_CLASSES.has(feature.class) && zoom >= 2;
-  const visible = force || item.partial || densityIsMax() || zoom >= 3
+  const visible = force || item.related || item.partial || densityIsMax() || zoom >= 3
     || feature.diameter_km >= 45 || pointVisible;
   if (!visible) return null;
   const fontPx = labelFontFor(feature);
   ctx.save();
-  ctx.font = `${state.textBold ? '600 ' : ''}${fontPx}px "PingFang SC", system-ui, sans-serif`;
+  ctx.font = `${state.textBold || item.related ? '600 ' : ''}${fontPx}px "PingFang SC", system-ui, sans-serif`;
   ctx.textBaseline = 'middle';
   const width = ctx.measureText(text).width;
   const height = fontPx * 1.35;
@@ -5390,15 +5418,15 @@ function layoutFeatureLabel(item, occupied, force = false) {
   // when that ring is actually drawn.  Using the *apparent* radius when the
   // ring is off pushed names of large maria a whole feature away from their
   // point.
-  const ringDrawn = state.outlines
+  const ringDrawn = item.related || (state.outlines
     && (!!feature.outline || feature.class === 'basin')
-    && state.outlineStyle !== 'none';
+    && state.outlineStyle !== 'none');
   // Point features put their name immediately to the right of the locator, so
   // the first character is the one nearest the point.  The ring, when drawn, is
   // context rather than a no-go zone, so it no longer pushes the name a full
   // radius away.  A region's name still belongs across the formation, so that
   // branch keeps its centred first choice.
-  const gap = Math.max(3, item.marker || 4);
+  const gap = item.related ? clamp(radius, 4, 48) : Math.max(3, item.marker || 4);
   const beside = [
     { x: screen.x + gap + 6, y: screen.y, align: 'left' },
     { x: screen.x + gap + 6, y: screen.y - height * 0.9, align: 'left' },
@@ -5416,7 +5444,7 @@ function layoutFeatureLabel(item, occupied, force = false) {
   // marker; its name belongs to the right of that marker, not centred on a
   // rim that was never drawn.
   const centredCrater = feature.class === 'crater' && ringDrawn
-    && radius >= 1.2;
+    && radius >= 1.2 && (!item.related || item.diameterPx >= Math.hypot(width, height) + 6);
   const attempts = REGION_LABEL_CLASSES.has(feature.class)
     ? [
       { x: screen.x, y: screen.y, align: 'center' },
@@ -5434,6 +5462,13 @@ function layoutFeatureLabel(item, occupied, force = false) {
         ...beside,
       ]
       : beside;
+  if (item.related) {
+    for (const step of [-1, 1, -2, 2, -3, 3, -4, 4]) {
+      const y = screen.y + step * (height + 2);
+      attempts.push({x: screen.x - gap - 6, y, align: 'right'},
+                    {x: screen.x + gap + 6, y, align: 'left'});
+    }
+  }
   for (const attempt of attempts) {
     const left = attempt.align === 'left' ? attempt.x
       : attempt.align === 'right' ? attempt.x - width : attempt.x - width / 2;
@@ -5556,6 +5591,7 @@ function paintFeatureLabel(placement) {
   const { feature, text, fontPx } = placement;
   const highlight = featureHighlighted(feature) && placement.kind !== 'force';
   const colour = labelTextColourFor(feature);
+  const ink = highlight && !isRelated(feature) ? '#ffffff' : colour;
   const bold = (state.textBold || highlight) ? '600 ' : '';
   ctx.save();
   ctx.font = `${bold}${fontPx}px "PingFang SC", system-ui, sans-serif`;
@@ -5573,7 +5609,7 @@ function paintFeatureLabel(placement) {
     ctx.beginPath();
     ctx.moveTo(startX, startY);
     ctx.lineTo(nearX, nearY);
-    ctx.strokeStyle = highlight ? '#ffffff' : colour;
+    ctx.strokeStyle = ink;
     ctx.lineWidth = Math.max(1, fontPx * 0.075);
     ctx.stroke();
     ctx.restore();
@@ -5585,7 +5621,7 @@ function paintFeatureLabel(placement) {
     ctx.strokeStyle = state.textStroke || 'rgba(3, 5, 9, .92)';
     ctx.strokeText(text, placement.x, placement.y);
   }
-  ctx.fillStyle = highlight ? '#ffffff' : colour;
+  ctx.fillStyle = ink;
   if (highlight) {
     ctx.shadowColor = colour;
     ctx.shadowBlur = 8;
@@ -5604,12 +5640,13 @@ function placeFeatureLabel(item, occupied, force = false) {
 
 function featureAt(sx, sy) {
   const classes = new Set(activeFeatureClasses());
-  if (!classes.size) return null;
+  if ((!state.labels || !classes.size) && !state.family?.members) return null;
+  const keep = densityGateSet();
   let best = null;
   let bestDistance = Infinity;
-  for (const feature of state.features) {
-    if (!classes.has(feature.class)) continue;
-    if (!densityPasses(feature)) continue;
+  for (const feature of displayFeatures()) {
+    if (!isRelated(feature) && (!classes.has(feature.class)
+        || (!state.satellites && satelliteLetter(feature)) || !densityPasses(feature, keep))) continue;
     const pixels = featurePixels(feature);
     if (pixels.screen.visible === false) continue;
     const distance = Math.hypot(pixels.screen.x - sx, pixels.screen.y - sy);
@@ -5619,15 +5656,16 @@ function featureAt(sx, sy) {
       bestDistance = distance;
     }
   }
-  if (best) return best;
+  if (best && (!state.family?.members || isRelated(best))) return best;
   for (let index = state.labelHits.length - 1; index >= 0; index -= 1) {
     const hit = state.labelHits[index];
     if (sx >= hit.left - 2 && sx <= hit.right + 2
         && sy >= hit.top - 2 && sy <= hit.bottom + 2) {
-      return hit.feature;
+      if (isRelated(hit.feature) || !state.family?.members) return hit.feature;
+      if (!best) best = hit.feature;
     }
   }
-  return null;
+  return best;
 }
 
 /* ── selection and readouts ─────────────────────────────────────────────── */
@@ -6483,9 +6521,58 @@ async function loadFeatureMeta(feature, cells) {
   }
 }
 
+function syncFamilyButton() {
+  const button = $('highlight-related');
+  button.disabled = !state.selected?.family_id;
+  button.setAttribute('aria-pressed', String(!!state.family));
+  button.title = button.disabled ? '请选择有同组地貌的主坑或卫星坑'
+    : state.family ? '取消同组高亮，恢复原有标注设置'
+    : '临时突出显示视野内的主坑和同组卫星坑';
+}
+
+function clearFamily() {
+  if (state.family) {
+    state.family = null;
+    labelPlacements = null;
+    updateFeatureCount();
+  }
+  syncFamilyButton();
+}
+
+async function toggleFamily() {
+  if (state.family) {
+    clearFamily();
+    render();
+    return;
+  }
+  const id = state.selected?.family_id;
+  if (!id) return;
+  const group = {id, members: null};
+  state.family = group;
+  syncFamilyButton();
+  try {
+    const response = await fetch('/api/map/crater-family?' + new URLSearchParams({id}));
+    if (!response.ok) throw new Error();
+    const {features} = await response.json();
+    // A late response must not bring back a cancelled or replaced group.
+    if (state.family !== group) return;
+    if (!features?.length) throw new Error();
+    group.members = features;
+    labelPlacements = null;
+  } catch {
+    if (state.family !== group) return;
+    clearFamily();
+    setStatus('相关地貌加载失败');
+    return;
+  }
+  render();
+}
+
 function selectFeature(feature) {
   state.selectedMark = null;
   state.selected = feature;
+  if (state.family && state.family.id !== feature?.family_id) clearFamily();
+  else syncFamilyButton();
   const panel = $('selection-info');
   if (!feature) {
     panel.className = 'selection-info empty';
@@ -6503,7 +6590,7 @@ function selectFeature(feature) {
     const facts = document.createElement('dl');
     const nameFacts = feature.class === 'lunar100'
       ? [['英文', feature.name_en || '—']]
-      : [['中文', feature.name_zh || '—'], ['英文', feature.name_en || '—']];
+      : [['中文', catalogueChineseName(feature) || '—'], ['英文', feature.name_en || '—']];
     for (const [key, value] of [
       ...nameFacts,
       ['坐标', formatCoord(feature.lon, feature.lat)],
@@ -6598,6 +6685,11 @@ function focusFeature(feature) {
 function updateFeatureCount() {
   const el = $('feature-count');
   if (el) {
+    if (state.family?.members) {
+      const count = state.labelHits.filter(hit => isRelated(hit.feature)).length;
+      el.textContent = `${state.labelHits.length} 个名称 · ${count} 个同组名称`;
+      return;
+    }
     el.textContent = state.featureTotal
       ? `${state.features.length} / ${state.featureTotal} 个标注`
       : '无标注';
@@ -6854,6 +6946,14 @@ function updateLayerHint() {
   $('class-count').textContent = `已选 ${count} / ${layers.length}`;
 }
 
+function refreshCraterCaptions() {
+  if (state.selected) {
+    const title = $('selection-info').querySelector('h3');
+    if (title) title.textContent = featureName(state.selected);
+  }
+  render();
+}
+
 function refreshLayerLanguage() {
   // New names need a new layout, even though the selection itself is unchanged.
   labelPlacements = null;
@@ -6980,7 +7080,9 @@ async function runSearch(event) {
   // A chosen result is written as "中文（English）"; searching again should use
   // the Chinese half rather than the display form.
   const raw = $('search-input').value.trim();
-  const text = raw.replace(/（[^）]*）$/, '').trim() || raw;
+  // Undo the display space for compact catalogue names, leaving English intact.
+  const text = (raw.replace(/（[^）]*）$|·[^·\u3400-\u9fff]+ [A-Z]{1,2}$/, '').trim() || raw)
+    .replace(/([\u3400-\u9fff\]])\s+([a-z]{1,2}坑?)$/i, '$1$2');
   if (!text) return;
   try {
     const response = await fetch('/api/map/search?q=' + encodeURIComponent(text));
@@ -7122,6 +7224,7 @@ function clearManualMarks() {
 
 function selectManualMark(mark) {
   state.selected = null;
+  clearFamily();
   setMapDisclosure($('map-window-info-fold'), true);
   state.selectedMark = mark;
   setRightTab('selection');
@@ -7222,11 +7325,12 @@ function endInteraction() {
 
 /** Start a pan drag on the map.  Shared by the left button and by the middle
  *  button, which pans even while the measuring tool owns the left one. */
-function beginStagePan(event, point) {
+function beginStagePan(event, point, clearOnClick = false) {
   beginInteraction();
   const dragGeo = screenToLonLat(point.x, point.y);
   state.drag = {
     x: event.clientX, y: event.clientY,
+    pointerId: event.pointerId, clearOnClick,
     lon: state.centerLon, lat: state.centerLat, mercY: state.mercY,
     geo: dragGeo,
     globeLon: state.globe.lon,
@@ -7253,8 +7357,10 @@ stage.addEventListener('pointerdown', (event) => {
     return;
   }
   if (event.button !== 0) return;
+  const canClear = !!state.selected && (event.target === canvas || event.target === stage);
   if (state.fullscreen) {
-    beginStagePan(event, point);
+    const blank = canClear && !manualAt(point.x, point.y) && !featureAt(point.x, point.y);
+    beginStagePan(event, point, blank);
     return;
   }
   // 测量工具 owns the left button while it is armed: a drag draws, a press on
@@ -7291,7 +7397,8 @@ stage.addEventListener('pointerdown', (event) => {
     event.preventDefault();
     return;
   }
-  beginStagePan(event, point);
+  // A blank press may become a pan. Defer deselection until release.
+  beginStagePan(event, point, canClear && !measure.on);
 });
 
 stage.addEventListener('pointermove', (event) => {
@@ -7306,9 +7413,14 @@ stage.addEventListener('pointermove', (event) => {
   // A pan drag outranks the measuring tool: the middle button can start one
   // while 测量 is armed, and the picture has to follow it.
   if (state.drag && !state.manualDrag) {
+    if (event.pointerId !== state.drag.pointerId) return;
     if (geo) updatePositionReadout(geo.lon, geo.lat, point);
     const dx = event.clientX - state.drag.x;
     const dy = event.clientY - state.drag.y;
+    if (state.drag.clearOnClick) {
+      if (Math.hypot(dx, dy) < 3) return;
+      state.drag.clearOnClick = false;
+    }
     if (state.drag.earth) {
       const radius = Math.max(1, globeRadius());
       state.earthPanX = state.drag.earthPanX + dx / radius;
@@ -7413,7 +7525,8 @@ function endDrag(event) {
     flushRender();
     return;
   }
-  if (!state.drag) return;
+  const drag = state.drag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
   state.drag = null;
   endInteraction();
   stage.classList.remove('dragging');
@@ -7421,6 +7534,11 @@ function endDrag(event) {
   stage.style.cursor = measure.on ? 'crosshair' : '';
   if (event && event.pointerId !== undefined) {
     try { stage.releasePointerCapture(event.pointerId); } catch (error) { /* noop */ }
+  }
+  if (drag.clearOnClick && event.type === 'pointerup' && event.button === 0
+      && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) {
+    selectFeature(null);
+    return;
   }
   flushRender();
   scheduleFeatures();
@@ -8131,6 +8249,7 @@ function wire() {
   $('classes-none').addEventListener('click', () => setAllLayers(false));
   const setLabels = (on) => {
     state.labels = on;
+    if (!on) clearFamily();
     $('labels-toggle').setAttribute('aria-pressed', String(on));
     render();
     updateFeatureCount();
@@ -8240,7 +8359,7 @@ function wire() {
       state.satelliteFull = full;
       button.setAttribute('aria-pressed', String(full));
       button.textContent = full ? 'A' : 'a';
-      render();
+      refreshCraterCaptions();
     });
   }
   if ($('label-satellites')) {
@@ -8252,7 +8371,7 @@ function wire() {
   if ($('label-crater-suffix')) {
     $('label-crater-suffix').addEventListener('change', (event) => {
       state.craterSuffix = !event.target.checked;
-      render();
+      refreshCraterCaptions();
     });
   }
   if ($('label-crater-emphasis')) {
@@ -8458,12 +8577,6 @@ function wire() {
     setLightNow();
     applyLightingSoon(true);
   });
-  $('light-from-map').addEventListener('click', () => {
-    $('light-lat').value = state.centerLat.toFixed(3);
-    $('light-lon').value = state.centerLon.toFixed(3);
-    updateMapHemispheres();
-    applyLightingSoon(true);
-  });
 
   $('light-on').addEventListener('change', () => {
     const chip = $('light-on').closest('.switch-chip');
@@ -8631,6 +8744,7 @@ function wire() {
       applyShadow();
     });
   }
+  $('highlight-related').addEventListener('click', toggleFamily);
   $('clear-selection').addEventListener('click', () => {
     selectFeature(null);
   });

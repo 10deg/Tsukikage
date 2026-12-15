@@ -1511,23 +1511,15 @@ def estimate_text_width(text: str, font_px: float) -> float:
     return total * float(font_px)
 
 
-#: LPND writes a plain crater as "…坑" and a satellite as "…坑A"; the page
-#: prints just "…" and "… A".  The class word is already in the category colour
-#: and switch, so repeating it on every caption is noise -- and on a dense frame
-#: it is a character of width that could have been a second name.
-_CRATER_WORD_SUFFIX = re.compile(r"坑\s*([A-Z])?\s*$")
-
-
-def _crater_caption(text: str) -> str:
-    """Drop the trailing 坑, turning "阿贝坑H" into "阿贝 H"."""
-    if not text:
-        return text
-    match = _CRATER_WORD_SUFFIX.search(text)
-    if not match:
-        return text
+def _crater_caption(text: str, name_en: str = "") -> str:
+    """Normalize 坑A, A坑 and bare A/KA without changing the catalogue."""
+    name = text.strip().removesuffix("坑").rstrip()
+    match = re.search(r"([A-Z]{1,2})$", name)
+    if not match or (name_en and not name_en.rstrip().endswith(" " + match[1])):
+        return name
     letter = match.group(1)
-    base = text[: match.start()].rstrip()
-    return f"{base} {letter}" if letter else base
+    base = name[:match.start()].rstrip().removesuffix("坑").rstrip()
+    return f"{base} {letter}" if base else name
 
 
 def _satellite_letter(name_en: str) -> Optional[str]:
@@ -1609,18 +1601,17 @@ def _display_label(feature: SurfaceFeature, language: str,
     feature_kind = feature_class(feature.kind, feature.diameter_km)
     if feature_kind == "lunar100":
         chinese = ""
-    # The Lunar 100 names already carry their list number.  In the "both" form
-    # the number belongs to the caption once, not twice.
-    if not number:
+    # Site names such as APOLLO 15 S IV B also end in a standalone capital.
+    if feature_kind == "crater" and not number and satellite == "letter":
         letter = _satellite_letter(english)
-        if satellite == "letter" and letter:
+        if letter:
             return letter
     craterish = feature_kind == "crater"
     if feature_kind == "libration" and chinese:
         note = str(feature.note or "")
         craterish = note.rstrip().lower().endswith("crater")
     if craterish and chinese:
-        chinese = _crater_caption(chinese)
+        chinese = _crater_caption(chinese, english)
         if crater_suffix and language != "en":
             chinese = f"{chinese}坑"
     if language == "en" or not chinese:
@@ -2077,6 +2068,8 @@ def plan_annotations(
         item_font = float(font_px)
         if group == "crater":
             letter = _satellite_letter(feature.name_en)
+            if not satellites and letter:
+                continue
             item_font = max(
                 6.0,
                 float(font_px) + (-0.5 * float(crater_emphasis)
@@ -2092,10 +2085,6 @@ def plan_annotations(
             and group not in wanted
             and not (group == "lunar100" and lunar100_active)
         ):
-            continue
-        # 卫星坑 off: the IAU letter is the whole membership test.  A crater
-        # named "Abbe B" is a satellite of Abbe; the plain "Abbe" is not.
-        if not satellites and _satellite_letter(feature.name_en):
             continue
         # Landing sites are exempt from the size floor: a 1 km site is a dot on
         # a full disk, and it is still the thing the reader is looking for.

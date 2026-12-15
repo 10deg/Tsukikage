@@ -2,8 +2,8 @@
 
 Tsukikage 在本机计算月球观测信息、模拟月面光照，并提供交互式月面地图。
 
-光照模拟 1.8.1\
-月面地图 1.3.1
+光照模拟 1.8.2\
+月面地图 1.3.2
 
 [下载 Windows x64 版](https://github.com/10deg/tsukikage/releases/latest) · [准备高程数据](#模拟月面需要的高程数据) · [Windows 使用说明](service/WINDOWS-README.txt)
 

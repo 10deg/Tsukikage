@@ -60,7 +60,7 @@
     </section>
 
     <section class="group grow">
-      <h2 class="moon-head"><span class="zh">月球信息</span><span class="en">Moon</span>
+      <h2 class="moon-head"><span class="zh" id="moon-copy" role="button" tabindex="0" title="双击复制月球详细信息">月球信息</span><span class="en">Moon</span>
         <!-- 天空位置示意图的入口：读的是同一时刻、同一地点，所以归在月球信息
              这一栏的标题行里，紧挨着语言开关。 -->
         <button class="mini curve-open" id="curve-open" title="打开曲线图">曲线图</button>
@@ -74,15 +74,15 @@
         <!-- 月食只在发生时出现：不占一行常驻的“无”，也不加控制栏。 -->
         <dt id="mi-eclipse-dt" hidden><span class="zh">月食</span><span class="en">Eclipse</span></dt>
         <dd id="mi-eclipse-dd" hidden>—</dd>
-        <dt><span class="zh">照明率</span><span class="en">Illumination</span></dt><dd><i class="ref" title="站心：从观测地看"><span class="zh">站</span><span class="en">T</span></i><span id="mi-illum">—</span></dd>
-        <dt><span class="zh">相位角</span><span class="en">Phase angle</span></dt><dd><i class="ref" title="站心：从观测地看"><span class="zh">站</span><span class="en">T</span></i><span id="mi-phase">—</span></dd>
+        <dt><span class="zh">照明率</span><span class="en">Illumination</span></dt><dd id="mi-illum">—</dd>
+        <dt><span class="zh">相位角</span><span class="en">Phase angle</span></dt><dd id="mi-phase">—</dd>
         <dt><span class="zh">月龄</span><span class="en">Age</span></dt><dd id="mi-age">—</dd>
         <dt><span class="zh">农历</span><span class="en">Lunar date</span></dt><dd id="mi-lunar">—</dd>
         <dt><span class="zh">天平动</span><span class="en">Libration</span></dt><dd id="mi-lib">—</dd>
         <dt><span class="zh">日下点</span><span class="en">Sub-solar</span></dt><dd id="mi-subsolar">—</dd>
         <dt><span class="zh">余经度</span><span class="en">Colongitude</span></dt><dd id="mi-colong">—</dd>
-        <dt><span class="zh">地心距</span><span class="en">Distance</span></dt><dd id="mi-dist"><i class="ref ref-geo" title="地心：从地心看"><span class="zh">地</span><span class="en">G</span></i><span id="mi-dist-geo">—</span> / <i class="ref" title="站心：从观测地看"><span class="zh">站</span><span class="en">T</span></i><span id="mi-dist-topo">—</span> km</dd>
-        <dt><span class="zh">视直径</span><span class="en">Angular size</span></dt><dd><i class="ref" title="站心：从观测地看"><span class="zh">站</span><span class="en">T</span></i><span id="mi-diam">—</span></dd>
+        <dt><span class="zh">距离</span><span class="en">Distance</span></dt><dd id="mi-dist">—</dd>
+        <dt><span class="zh">视直径</span><span class="en">Angular size</span></dt><dd id="mi-diam">—</dd>
         <dt><span class="zh">视半径</span><span class="en">Angular radius</span></dt><dd id="mi-rad">—</dd>
         <dt><span class="zh">高度</span><span class="en">Altitude</span></dt><dd id="mi-alt">—</dd>
         <dt><span class="zh">方位角</span><span class="en">Azimuth</span></dt><dd id="mi-az">—</dd>
@@ -139,7 +139,7 @@
         <dl class="strip-grid" id="phase-facts">
           <dt><span class="zh">照明率</span><span class="en">Illumination</span></dt><dd id="phase-illum">—</dd>
           <dt><span class="zh">余经度</span><span class="en">Colongitude</span></dt><dd id="phase-colong">—</dd>
-          <dt><span class="zh">视直径</span><span class="en">Angular size</span></dt><dd><i class="ref" title="站心：从观测地看"><span class="zh">站</span><span class="en">T</span></i><span id="phase-diameter">—</span></dd>
+          <dt><span class="zh">视直径</span><span class="en">Angular size</span></dt><dd id="phase-diameter">—</dd>
           <dt><span class="zh">与日距角</span><span class="en">Elongation</span></dt><dd id="phase-elongation">—</dd>
           <dt><span class="zh">高度</span><span class="en">Altitude</span></dt><dd id="phase-alt">—</dd>
           <dt><span class="zh">方位</span><span class="en">Azimuth</span></dt><dd id="phase-az">—</dd>
@@ -501,7 +501,7 @@
           <!-- 显示掩星：只有在事件预报里算过「月掩行星」，且当前时刻落在
                某次掩星的时间段内，才会画出那条轨迹；没有掩星时按了也看不到东西。 -->
           <button class="ghost mini view-occultation" id="occultation-track"
-                  aria-pressed="false"
+                  aria-pressed="true"
                   title="在全月面与高分辨率模拟上画出掩星时行星的轨迹与真实视直径，并在全月面沿轨迹标注时间刻度（入掩前 10 分钟到出掩后 10 分钟）；需要先在事件预报里计算过「月掩行星」，且当前时刻在某次掩星的时间段内">显示掩星</button>
           <button class="ghost mini view-3d" id="view-3d" aria-pressed="false"
                   title="把全月面预览切换为可旋转的低倍 3D 球面；在球面上按住 Alt 拖动可画选框">3D</button>
@@ -2148,7 +2148,7 @@
         <summary>地貌观测窗口</summary>
         <div class="feature-toolbar calc-landform-controls">
           <label>地貌
-            <input type="text" id="calc-landform-name" list="calc-landform-options" autocomplete="off" title="按中英文名查找有直径的地貌">
+            <input type="text" id="calc-landform-name" list="calc-landform-options" placeholder="搜索地貌" autocomplete="off" title="按中英文名查找有直径的地貌">
             <datalist id="calc-landform-options"></datalist>
           </label>
           <label class="calc-mark-pick">手动标注点
@@ -2160,7 +2160,7 @@
           </label>
           <label>开始 <input type="datetime-local" id="calc-landform-start"></label>
           <label>结束 <input type="datetime-local" id="calc-landform-end"></label>
-          <button class="ghost mini" id="calc-landform-run">计算窗口</button>
+          <button class="ghost calc-run" id="calc-landform-run">计算窗口</button>
           <div class="feature-time-steps" role="group" aria-label="时间步长">
             <span>时间步长</span>
             <button class="ghost mini" data-nudge="-1M" data-range="calc-landform">-1M</button>

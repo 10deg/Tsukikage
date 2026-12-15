@@ -1665,10 +1665,12 @@
     const compactOrigin = item.panel.parentElement === compactViews
       ? {placed: item.placed, x: item.x, y: item.y, width: item.width, height: item.height}
       : null;
+    // Keep native double-clicks on the Moon title until a drag actually starts.
+    const capture = event.target.id === 'moon-copy' ? event.target : layer;
     gesture = {item, edges, pointer: event.pointerId, x: event.clientX, y: event.clientY,
       bounds: item.panel.getBoundingClientRect(), placed: item.placed,
       destination: null, active: false, compactOrigin};
-    layer.setPointerCapture(event.pointerId);
+    capture.setPointerCapture(event.pointerId);
   }
 
   function resizePanel(item, bounds, edges, dx, dy) {
@@ -1689,11 +1691,12 @@
   }
 
   function dragPanel(event) {
-    if (event.pointerId !== gesture?.pointer) return;
+    if (event.pointerId !== gesture?.pointer || event.target !== event.currentTarget) return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
     const {item, edges, bounds} = gesture;
     if (!gesture.active && Math.hypot(dx, dy) < 5) return;
+    if (!gesture.active && event.target !== layer) layer.setPointerCapture(event.pointerId);
     gesture.active = true;
     if (item.panel.parentElement === compactViews) detachCompactPreview(item, bounds);
     if ((item.permanentFloat || item.popup) && !item.placed) {
@@ -1716,6 +1719,8 @@
 
   function finishDrag(event) {
     if (event.pointerId !== gesture?.pointer) return;
+    // Transferring capture to the layer releases it on the title.
+    if (event.type === 'lostpointercapture' && event.target !== layer && gesture.active) return;
     const {item, edges, active, destination, bounds, placed, compactOrigin} = gesture;
     dropTarget(null);
     gesture = null;
@@ -1759,8 +1764,10 @@
     moveTo(item, destination, before);
   }
 
-  layer.addEventListener('pointermove', dragPanel);
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) layer.addEventListener(type, finishDrag);
+  for (const target of [layer, byId('moon-copy')]) {
+    target.addEventListener('pointermove', dragPanel);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) target.addEventListener(type, finishDrag);
+  }
 
   function save() {
     const columns = dockList.map(dock => dock ? [...dock.children].map(node => node.dataset.workspacePanel).filter(Boolean) : []);

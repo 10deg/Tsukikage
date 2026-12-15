@@ -449,6 +449,14 @@ const document = {
   /* The page builds the class chips and then looks them up by selector, so a
      lookup has to see both the parsed markup and what the page created. */
   querySelectorAll(selector) {
+    if (selector === '#moon-info dt, .workspace-rise-set dt') {
+      const block = html.split('id="moon-info">')[1].split('</dl>')[0];
+      return [...block.matchAll(/<dt\b([^>]*)>(.*?)<\/dt><dd id="([^"]+)"/g)].map(([, attrs, names, id]) => ({
+        hidden: attrs.includes('hidden'),
+        nextElementSibling: document.getElementById(id),
+        querySelector: lang => ({textContent: names.split('class="' + lang.slice(1) + '">')[1].split('<')[0]}),
+      }));
+    }
     // An element the page has not touched yet does not exist in here: this DOM
     // makes them on demand, from the markup.  A selector query is a touch --
     // 范围微调 is wired by asking for every `[data-nudge]` button at once, and
@@ -3270,6 +3278,8 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       .filter((el) => String(el.className).includes('crescent-row'));
     const cell = (row, index) => String((row.children[index] || {}).textContent || '');
     check('and lists one row per session', rows.length === 3, String(rows.length));
+    check('the visible crescent uses the same emphasis as other visible events',
+      rows[0].dataset.observable === 'true');
     check('thinnest first, in the server\'s order',
       /0\.21/.test(cell(rows[0], 1)) && /0\.60/.test(cell(rows[1], 1))
       && /0\.79/.test(cell(rows[2], 1)),
@@ -3312,7 +3322,8 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       T.eventColumnsFor('planet_occultation').join(','));
 
     const button = document.getElementById('occultation-track');
-    if (button.getAttribute('aria-pressed') !== 'true') button.fire('click');
+    check('显示掩星 starts enabled', button.getAttribute('aria-pressed') === 'true'
+      && T.state.occultationTrack);
     await new Promise((resolve) => setTimeout(resolve, 120));
     check('显示掩星 asks for the live track',
       fetchCalls.some((call) => call.url === '/api/planet-track')
@@ -5016,9 +5027,79 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
   check('and with the apparent size in arcminutes alone',
     document.getElementById('phase-diameter').textContent === '29.89′',
     document.getElementById('phase-diameter').textContent);
-  check('and the readout carries both distances behind their own marks',
-    /id="mi-dist-geo"/.test(html) && /id="mi-dist-topo"/.test(html) &&
-    /class="ref ref-geo"[^>]*><span class="zh">地</.test(html));
+  {
+    const saved = T.state.geometry;
+    const read = id => document.getElementById(id).textContent;
+    const report = {state: {...saved.report.state,
+      angular_diameter_geo_arcsec: 1803.04, angular_radius_arcsec: 896.75,
+      phase: {illuminated_percent_topo: 69.6, illuminated_percent_geo: 70.1,
+        phase_angle_topo_deg: 47.9, phase_angle_geo_deg: 47.2},
+      libration: {libration_lon_deg: -4.2, libration_lat_deg: 1.7},
+    }};
+    T.state.geometry = {...saved, viewpoint: 'earth', report};
+    evalIn(sandbox, 'fillMoonOrigins(state.geometry)');
+    const calls = fetchCalls.length;
+    const storage = sandbox.window.localStorage;
+    const preferences = new Map();
+    sandbox.window.localStorage = {
+      getItem: key => preferences.get(key) ?? null,
+      setItem: (key, value) => preferences.set(key, value),
+    };
+    const expected = {
+      'phase-illum': ['69.60 %', '70.10 %'],
+      'mi-illum': ['69.60 %', '70.10 %'],
+      'mi-phase': ['47.90°', '47.20°'],
+      'mi-lib': ['-4.70° / 1.40°', '-4.20° / 1.70°'],
+      'mi-dist': ['384300 km', '384400 km'],
+      'phase-diameter': ['29.89′', '30.05′'],
+      'mi-diam': ['1793.5″（29.89′）', '1803.0″（30.05′）'],
+      'mi-rad': ['896.8″（14.95′）', '901.5″（15.03′）'],
+    };
+    const allAt = origin => Object.entries(expected).every(([id, values]) =>
+      read(id) === values[origin === 'geo' ? 1 : 0]
+      && document.getElementById(id).dataset.origin === origin);
+    check('all paired readouts start topocentric', allAt('topo'));
+    let origin = 'topo';
+    for (const id of Object.keys(expected)) {
+      fire(id, 'click');
+      origin = origin === 'geo' ? 'topo' : 'geo';
+      check(id + ' switches and remembers the shared Moon origin',
+        allAt(origin) && preferences.get('moon-readout-origin') === origin
+        && fetchCalls.length === calls);
+    }
+    fire('phase-illum', 'click');
+    let copied = '';
+    sandbox.navigator = {clipboard: {writeText: async text => { copied = text; }}};
+    fire('moon-copy', 'click');
+    check('a single click on the Moon title leaves the clipboard alone', copied === '');
+    fire('moon-copy', 'dblclick');
+    delete sandbox.navigator;
+    check('double-click copies folded details with one shared origin and rise/set as plain text',
+      copied.includes('UTC+8') && copied.includes('视半径 (地心)  901.5″')
+      && copied.includes('距离 (地心)  384400 km') && copied.includes('天平动 (地心)  -4.20° / 1.70°')
+      && copied.includes('照明率 (地心)  70.10 %') && copied.includes('相位角 (地心)  47.20°')
+      && copied.includes('视直径 (地心)  1803.0″') && copied.includes('下次月出')
+      && !copied.includes('(站心)') && !copied.includes('月食') && !copied.includes('<'));
+    fire('mi-phase', 'click');
+    T.state.geometry.viewpoint = 'far_side';
+    evalIn(sandbox, 'fillMoonOrigins(state.geometry)');
+    fire('mi-lib', 'click');
+    check('a virtual far-side camera cannot become the station or change the preference',
+      read('mi-lib') === '-4.20° / 1.70°' && preferences.get('moon-readout-origin') === 'topo'
+      && !document.getElementById('mi-lib').getAttribute('role'));
+    T.state.geometry.viewpoint = 'earth';
+    evalIn(sandbox, 'fillMoonOrigins(state.geometry)');
+    check('returning to Earth restores the selected origin for libration', allAt('topo'));
+    sandbox.window.localStorage.setItem = () => { throw new Error('storage blocked'); };
+    fire('mi-lib', 'click');
+    check('switching still works when browser storage is blocked', allAt('geo'));
+    fire('mi-dist', 'click');
+    sandbox.window.localStorage = storage;
+    T.state.geometry = saved;
+    evalIn(sandbox, 'fillMoonOrigins(state.geometry)');
+    check('missing paired data leaves the original readout intact',
+      read('phase-illum') === '69.60 %' && !document.getElementById('mi-illum').getAttribute('role'));
+  }
   check('and the strip has no distance row of its own',
     !/id="phase-distance"/.test(html));
 
@@ -7192,6 +7273,9 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       html.indexOf('id="experiment-tab-birthday"')
         < html.indexOf('id="experiment-tab-naked"'));
     const birthdayCalls = fetchCalls.filter((c) => c.url === '/api/birthday').length;
+    const preview = document.getElementById('birthday-left');
+    preview.clientWidth = 393;
+    preview.clientHeight = 571;
     fire('experiment-tab-birthday', 'click');
     check('the birthday tab opens its own two-preview pane',
       document.getElementById('experiment-pane-birthday').hidden === false
@@ -7207,9 +7291,9 @@ const fire = (id, name, event) => document.getElementById(id).fire(name, event);
       && !!document.getElementById('birthday-save-left')
       && !!document.getElementById('birthday-save-right')
       && !/id="birthday-save"/.test(html));
-    check('opening the birthday tab enlarges the window for two squares',
+    check('the birthday window removes excess preview height on entry',
       T.state.experimentWindow && T.state.experimentWindow.width >= 900
-      && T.state.experimentWindow.height >= 580,
+      && T.state.experimentWindow.height === 562,
       T.state.experimentWindow && JSON.stringify(T.state.experimentWindow));
     check('opening the birthday tab does not calculate',
       fetchCalls.filter((c) => c.url === '/api/birthday').length === birthdayCalls);

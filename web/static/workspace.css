@@ -1568,7 +1568,17 @@ html[data-ui="workspace"] .moon-bar .moon-commands button { padding-inline: 6px;
 }
 [data-ui="workspace"] .workspace-readout-row :is(dt.sep, dt.sep + dd) { border: 0; margin: 0; padding: 0; }
 [data-ui="workspace"] .workspace-readout-row dd { overflow-wrap: anywhere; font: var(--ui-small)/1.65 var(--workspace-mono); }
-[data-ui="workspace"] .workspace-readout-row #mi-dist { white-space: normal; }
+[data-ui="workspace"] #moon-copy,
+[data-ui="workspace"] .workspace-lunar-body dd[role="button"] { cursor: pointer; }
+[data-ui="workspace"] .workspace-lunar-body dd[role="button"]:hover { color: var(--accent-ink); }
+[data-ui="workspace"] .workspace-lunar-body dd[data-origin]::before {
+  content: attr(data-origin-mark);
+  font: 9px var(--workspace-mono);
+  margin-right: 3px;
+  vertical-align: .3em;
+  color: var(--warn);
+}
+[data-ui="workspace"] .workspace-lunar-body dd[data-origin="geo"]::before { color: var(--accent); }
 
 [data-ui="workspace"] .workspace-event-dock { flex: 1 1 0; min-height: 0; gap: var(--workspace-panel-gap); container-type: inline-size; }
 [data-ui="workspace"] .pane .group,
@@ -1627,7 +1637,11 @@ html[data-ui="workspace"] .moon-bar .moon-commands button { padding-inline: 6px;
   grid-template-columns: 74px minmax(0, 1fr);
   gap: 5px;
 }
-[data-ui="workspace"] .event-list .event-row :is(b, time) { font: 10.5px/1.5 var(--workspace-mono); }
+[data-ui="workspace"] .event-list .event-row[data-observable=true] { font-weight: 600; }
+[data-ui="workspace"] .event-list .event-row :is(b, time) {
+  font: 10.5px/1.5 var(--workspace-mono);
+  font-weight: inherit;
+}
 [data-ui="workspace"] .event-list .event-row.crescent-row { flex-wrap: wrap; gap: 2px 7px; }
 [data-ui="workspace"] .event-list .event-row.crescent-row .crescent-best { margin-left: 0; }
 [data-ui="workspace"] #output-reset { min-width: 34px; padding: 1px 4px; text-align: center; }
@@ -1739,7 +1753,7 @@ html[data-ui="workspace"] .moon-bar .moon-commands button { padding-inline: 6px;
 
 [data-ui="workspace"] button[aria-expanded="true"]:not([data-workspace-fold], .tab, [role="tab"]),
 [data-ui="workspace"] button[aria-busy="true"]:not(.tab, [role="tab"]),
-[data-ui="workspace"] details[open] > summary,
+[data-ui="workspace"] details[open]:not(.calc-landform) > summary,
 [data-ui="workspace"] button:not(:disabled, .tab, [role="tab"]):active {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
@@ -2013,8 +2027,25 @@ html[data-ui="workspace"]:has(.sky-backdrop:not([hidden]), #clair-editor-backdro
   color: var(--accent-ink);
 }
 [data-ui="workspace"] #calculator-window {
+  height: min(660px, calc(100dvh - 16px));
   min-width: 0;
   min-height: 0;
+}
+[data-ui="workspace"] .calculator-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+[data-ui="workspace"] .calculator-body .calc-table-wrap { flex-grow: 0; }
+[data-ui="workspace"] .calculator-body .calc-landform { flex-shrink: 0; }
+[data-ui="workspace"] #calculator-window .calc-run:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+[data-ui="workspace"] #calc-landform-run {
+  min-width: 84px;
+  min-height: 28px;
+  font-size: 12px;
 }
 [data-ui="workspace"] .workspace-feature-window .curve-panel {
   max-height: min(40dvh, 278px);
@@ -2057,16 +2088,23 @@ html[data-ui="workspace"]:has(.sky-backdrop:not([hidden]), #clair-editor-backdro
     grid-template-rows: minmax(130px, 1.3fr) minmax(95px, 1fr);
     min-height: 242px;
   }
+  [data-ui="workspace"] .workspace-feature-window .naked-eye-info { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container (880px < width < 1120px) {
+  [data-ui="workspace"] .birthday-readout { gap: 0; }
+  [data-ui="workspace"] .birthday-row { line-height: 1.25; }
+}
+@container (max-width: 880px) {
   [data-ui="workspace"] .workspace-feature-window .birthday-body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: minmax(138px, 1.35fr) minmax(70px, 1fr);
+    grid-template-rows: minmax(138px, min(50cqw + 32px, 76%)) minmax(70px, 1fr);
     min-height: 225px;
     gap: 5px;
   }
   [data-ui="workspace"] .workspace-feature-window .birthday-center { grid-area: 1 / 1 / 2 / -1; }
   [data-ui="workspace"] .workspace-feature-window .birthday-info { grid-row: 2; overflow: auto; }
   [data-ui="workspace"] .workspace-feature-window .birthday-splitter { display: none; }
-  [data-ui="workspace"] .workspace-feature-window .naked-eye-info { grid-template-columns: minmax(0, 1fr); }
 }
 
 [data-ui="workspace"] .workspace-event-dock > #proc-panel-side.workspace-collapsed { padding-bottom: 0; }

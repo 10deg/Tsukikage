@@ -2075,6 +2075,11 @@ class MoonService:
                 report = moonlib.moon_report(
                     site, when_utc, rise_set_options=rise_set_options,
                 ).to_dict()
+                # The readout uses the same diameter convention at both distances.
+                state = report["state"]
+                state["angular_diameter_geo_arcsec"] = moonlib.angular_diameter_arcsec(
+                    state["geo_distance_km"]
+                )
             except Exception:  # pragma: no cover - the report is a nicety
                 report = {}
             cached = {"view": view, "report": report}

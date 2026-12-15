@@ -39,7 +39,7 @@ const state = {
   resultImage: null,   // after post-processing
   selection: null,     // {lon, lat, radiusFraction, rotationDeg}
   selectionHidden: false,  // the box is put away; the picture is not cropped
-  occultationTrack: false, // 显示掩星: draw the planet's path when an event is live
+  occultationTrack: true, // 显示掩星: draw the planet's path when an event is live
   clairRows: [],            // editable Clair-Obscur rows from /api/clair-obscur
   timeMode: 'now',          // when:'now' in default.conf, until the field is edited
   occultationEvents: [],   // occultations from the last 月掩行星 forecast
@@ -69,6 +69,7 @@ const state = {
   diskAbort: null,     // the preview request in flight, aborted by a newer one
   features: null,      // the searchable landform index, fetched once
   moonLang: 'zh',      // the Moon readout's own language
+  moonOrigin: 'topo',
   animationId: null,   // the background animation job being polled, if any
   animationRunning: false, // the job is still producing frames
   sky: null,           // last /api/sky payload
@@ -157,8 +158,8 @@ const state = {
   birthdayBusy: false,
   birthdayResults: [],
   birthdayIndex: -1,
-  birthdayLeftSplit: 20,
-  birthdayRightSplit: 20,
+  birthdayLeftSplit: 16,
+  birthdayRightSplit: 16,
   birthdaySplitDrag: null,
   diskMirror: 'none',
   diskSkyView: false,
@@ -9988,16 +9989,6 @@ function fillPhaseFacts() {
     || lunarDayName(lunar?.day ?? lunarDayNumber(phase.age_days)) || '—';
   set('phase-lunar', lunarName);
   set('mi-lunar', lunarName);
-  set('phase-illum', `${fmt(phase.illuminated_percent_topo ?? g.illuminated_percent, 2)} %`);
-  // Arcminutes only: the strip is a glance, and the arcsecond figure beside it
-  // was four more digits for a number nobody reads there.
-  set('phase-diameter', st.angular_diameter_arcsec === undefined
-    ? '—' : `${(st.angular_diameter_arcsec / 60).toFixed(2)}′`);
-  // The two distances, marked 地 / 站 exactly as the Moon readout marks them:
-  // they differ by about a third of a percent and the marks are what says which
-  // is which.
-  set('phase-dist-geo', fmt(st.geo_distance_km, 0));
-  set('phase-dist-topo', fmt(st.topo_distance_km, 0));
   set('phase-elongation', st.elongation_deg === undefined
     ? '—' : `${fmt(st.elongation_deg, 2)}°`);
   set('phase-alt', st.elevation_deg === undefined ? '—' : `${fmt(st.elevation_deg, 2)}°`);
@@ -15379,8 +15370,8 @@ function setExperimentTab(tab) {
     $('experiment-heading').textContent = $('experiment-tab-' + next).textContent;
   }
   if (next === 'birthday') {
-    resizeExperimentForBirthday();
     initBirthdayPane();
+    resizeExperimentForBirthday();
   }
   if (next === 'naked') initNakedEyePane();
   if (next === 'sun') autoRefreshExperiment();
@@ -15642,16 +15633,19 @@ function birthdaySplitMove(event) {
  */
 function resizeExperimentForBirthday() {
   const box = experimentWindowBox();
-  const maxWidth = Math.min(1180, Math.max(320, box.viewportWidth - 16));
-  const maxHeight = Math.min(760, Math.max(280, box.viewportHeight - 16));
-  const width = Math.min(maxWidth, Math.max(900, maxWidth * 0.92));
-  const height = Math.min(maxHeight, Math.max(580, maxHeight * 0.92));
-  applyExperimentWindow({
+  const width = Math.min(1240, box.viewportWidth - 16);
+  const center = height => applyExperimentWindow({
     left: Math.round((box.viewportWidth - width) / 2),
     top: Math.round((box.viewportHeight - height) / 2),
-    width: Math.round(width),
-    height: Math.round(height),
+    width, height,
   });
+  center(Math.min(740, box.viewportHeight - 16));
+  // Measure after tool wrapping and split widths have taken effect. Narrow
+  // windows stack both readouts below the previews and need their own space.
+  if ($('birthday-splitter-left').clientWidth) {
+    const preview = $('birthday-left');
+    center(state.experimentWindow.height + preview.clientWidth - preview.clientHeight);
+  }
 }
 
 function initBirthdayPane() {
@@ -20270,6 +20264,146 @@ function eclipseReadout(eclipse) {
     : `${name} · 食分 ${value.toFixed(2)}`;
 }
 
+const MOON_ORIGIN_FIELDS = {
+  illum: ['mi-illum', 'phase-illum'],
+  phase: ['mi-phase'],
+  lib: ['mi-lib'],
+  dist: ['mi-dist'],
+  size: ['mi-diam', 'phase-diameter', 'mi-rad'],
+};
+
+function readMoonPreference(name) {
+  try {
+    return window.localStorage?.getItem('moon-readout-' + name);
+  } catch {
+    return null;
+  }
+}
+
+function saveMoonPreference(name, value) {
+  try {
+    window.localStorage?.setItem('moon-readout-' + name, value);
+  } catch {
+    // Keep the current selection in memory when browser storage is unavailable.
+  }
+}
+
+function originName(origin) {
+  if (state.moonLang === 'en') return origin === 'geo' ? 'Geocentric' : 'Topocentric';
+  return origin === 'geo' ? '地心' : '站心';
+}
+
+function fillMoonOrigins(g) {
+  const snapshot = g.report?.state || {};
+  const phase = snapshot.phase || {};
+  const lib = snapshot.libration || {};
+  const english = state.moonLang === 'en';
+  const pair = (key, geo, topo, format) => {
+    const available = Number.isFinite(geo) && Number.isFinite(topo);
+    const origin = available ? state.moonOrigin : Number.isFinite(geo) ? 'geo' : 'topo';
+    const value = origin === 'geo' ? geo : topo;
+    const next = originName(origin === 'geo' ? 'topo' : 'geo');
+    for (const id of MOON_ORIGIN_FIELDS[key]) {
+      const node = $(id);
+      node.textContent = Number.isFinite(value) ? format(value, origin, id) : '—';
+      if (Number.isFinite(value)) {
+        node.dataset.origin = origin;
+        node.dataset.originMark = originName(origin)[0];
+      } else {
+        delete node.dataset.origin;
+        delete node.dataset.originMark;
+      }
+      if (available) {
+        node.setAttribute('role', 'button');
+        node.tabIndex = 0;
+        node.title = english ? `${originName(origin)} · Switch all to ${next}`
+          : `${originName(origin)} · 点击将所有可切换项改为${next}`;
+      } else {
+        node.removeAttribute('role');
+        node.removeAttribute('tabindex');
+        node.title = Number.isFinite(value) ? originName(origin) : '';
+      }
+    }
+  };
+  const earth = g.viewpoint !== 'far_side';
+  pair('illum', phase.illuminated_percent_geo,
+    phase.illuminated_percent_topo ?? (earth ? g.illuminated_percent : null),
+    value => fmt(value, 2) + ' %');
+  pair('phase', phase.phase_angle_geo_deg,
+    phase.phase_angle_topo_deg ?? (earth ? g.phase_angle_deg : null),
+    value => fmt(value, 2) + '°');
+  pair('dist', snapshot.geo_distance_km, snapshot.topo_distance_km, value => fmt(value, 0) + ' km');
+  pair('size', snapshot.angular_diameter_geo_arcsec, snapshot.angular_diameter_arcsec,
+    (diameter, origin, id) => {
+      if (id === 'phase-diameter') return fmt(diameter / 60, 2) + '′';
+      return arcsecText(id === 'mi-rad' ? diameter / 2 : diameter);
+    });
+  // The far-side camera is virtual. Its sub-observer point is not a station.
+  pair('lib', Number.isFinite(lib.libration_lat_deg) ? lib.libration_lon_deg : null,
+    earth && Number.isFinite(g.libration_lat_deg) ? g.libration_lon_deg : null,
+    (lon, origin) => `${fmt(lon, 2)}° / ${fmt(origin === 'geo' ? lib.libration_lat_deg : g.libration_lat_deg, 2)}°`);
+}
+
+function moonInfoText(g) {
+  const english = state.moonLang === 'en';
+  const tz = g.utc_offset_hours ?? 8;
+  const site = g.observer || state.diskWhen?.observer;
+  const lines = [english ? 'Moon' : '月球信息',
+    `${eventLocalText(g.when_utc, tz)} UTC${tz >= 0 ? '+' : ''}${tz}`];
+  if (site) {
+    lines.push(`${english ? 'Latitude' : '纬度'} ${fmt(site.lat, 4)}°  ${english ? 'Longitude' : '经度'} ${fmt(site.lon, 4)}°  `
+      + `${english ? 'Elevation' : '海拔'} ${fmt((site.height_km ?? 0) * 1000, 0)} m`);
+  }
+  // textContent also works when the details are folded. Read each term once,
+  // including the rise/set rows moved out of the list by the workspace.
+  for (const term of document.querySelectorAll('#moon-info dt, .workspace-rise-set dt')) {
+    const value = term.nextElementSibling;
+    if (term.hidden || !value || value.hidden) continue;
+    const label = term.querySelector(english ? '.en' : '.zh').textContent;
+    const origin = value.dataset.origin;
+    const ref = origin ? ` (${originName(origin)})` : '';
+    let text = value.textContent;
+    if (value.id === 'mi-phase-name') {
+      const phase = g.report.state.phase;
+      text = (english ? phase?.name_en : phase?.name_zh) || text;
+    }
+    lines.push(`${label}${ref}  ${text}`);
+  }
+  return lines.join('\n');
+}
+
+async function copyMoonInfo() {
+  if (!state.geometry?.report?.state) return setStatus('月球信息尚未就绪');
+  try {
+    await navigator.clipboard.writeText(moonInfoText(state.geometry));
+    setStatus('已复制月球信息');
+  } catch (error) {
+    setStatus('月球信息复制失败', 'error');
+  }
+}
+
+function initMoonReadout() {
+  function activate(node, action, eventType = 'click') {
+    node.addEventListener(eventType, action);
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      if (!event.repeat) action.call(node, event);
+    });
+  }
+  state.moonOrigin = readMoonPreference('origin') === 'geo' ? 'geo' : 'topo';
+  activate($('moon-copy'), copyMoonInfo, 'dblclick');
+  for (const id of Object.values(MOON_ORIGIN_FIELDS).flat()) {
+    const node = $(id);
+    activate(node, () => {
+      if (!state.geometry || node.getAttribute('role') !== 'button') return;
+      state.moonOrigin = state.moonOrigin === 'geo' ? 'topo' : 'geo';
+      saveMoonPreference('origin', state.moonOrigin);
+      fillMoonOrigins(state.geometry);
+    });
+  }
+}
+
 function fillMoonInfo(g, prefix = '') {
   const rep = g.report || {};
   const snapshot = rep.state || {};
@@ -20292,20 +20426,21 @@ function fillMoonInfo(g, prefix = '') {
     if (node) node.hidden = !eclipseText;
   }
   if (eclipseText) set('mi-eclipse-dd', eclipseText);
-  set('mi-illum', fmt(phase.illuminated_percent_topo !== undefined
-    ? phase.illuminated_percent_topo : g.illuminated_percent, 2) + ' %');
-  set('mi-phase', fmt(phase.phase_angle_topo_deg !== undefined
-    ? phase.phase_angle_topo_deg : g.phase_angle_deg, 2) + '°');
+  if (prefix) {
+    // Birthday comparisons keep their fixed references and both distances.
+    set('mi-illum', fmt(phase.illuminated_percent_topo ?? g.illuminated_percent, 2) + ' %');
+    set('mi-phase', fmt(phase.phase_angle_topo_deg ?? g.phase_angle_deg, 2) + '°');
+    set('mi-lib', `${fmt(lib.libration_lon_deg, 2)}° / ${fmt(lib.libration_lat_deg, 2)}°`);
+    set('mi-dist-geo', fmt(snapshot.geo_distance_km, 0));
+    set('mi-dist-topo', fmt(snapshot.topo_distance_km, 0));
+    set('mi-diam', arcsecText(snapshot.angular_diameter_arcsec));
+    set('mi-rad', arcsecText(snapshot.angular_radius_arcsec));
+  } else {
+    fillMoonOrigins(g);
+  }
   set('mi-age', fmt(phase.age_days, 2) + ' d');
-  set('mi-lib', `${fmt(lib.libration_lon_deg, 2)}° / ${fmt(lib.libration_lat_deg, 2)}°`);
   set('mi-subsolar', `${fmt(lib.subsolar_lon_deg, 2)}° / ${fmt(lib.subsolar_lat_deg, 2)}°`);
   set('mi-colong', fmt(lib.colongitude_deg, 2) + '°');
-  // The two distances, each behind its own 地/站 mark: they differ by about a
-  // third of a percent, and the marks say which is which without a header row.
-  set('mi-dist-geo', fmt(snapshot.geo_distance_km, 0));
-  set('mi-dist-topo', fmt(snapshot.topo_distance_km, 0));
-  set('mi-diam', arcsecText(snapshot.angular_diameter_arcsec, 1));
-  set('mi-rad', arcsecText(snapshot.angular_radius_arcsec, 1));
   set('mi-alt', fmt(snapshot.elevation_deg, 2) + '°');
   // The direction is the same number in the words a reader navigates by.  It
   // follows the readout's own language switch, which is why fillMoonInfo() is
@@ -22054,6 +22189,11 @@ function eventRowFromForecast(event) {
   };
 }
 
+function crescentVisible(item) {
+  const elevation = Number(item.moon_elevation_deg);
+  return !Number.isFinite(elevation) || elevation > 0;
+}
+
 /** A crescent session is a range, but the table and the CSV share one shape;
  *  the best instant becomes `when_utc` and the session range is preserved. */
 function crescentEventRow(item) {
@@ -22065,7 +22205,7 @@ function crescentEventRow(item) {
     label: '极低照明率',
     when_utc: item.best_utc,
     altitude_deg: Number.isFinite(elevation) ? elevation : null,
-    observable: !Number.isFinite(elevation) || elevation > 0.0,
+    observable: crescentVisible(item),
     detail: [item.night, { sunrise: '日出时段', sunset: '日落时段' }[item.session]]
       .filter(Boolean).join('　'),
     metrics: {
@@ -22099,10 +22239,7 @@ function renderCrescents(items) {
   host.innerHTML = '';
   const tz = Number($('tz').value) || 0;
   const shown = state.eventVisibleOnly
-    ? (items || []).filter((item) => {
-      const elevation = Number(item.moon_elevation_deg);
-      return !Number.isFinite(elevation) || elevation > 0;
-    })
+    ? (items || []).filter(crescentVisible)
     : (items || []);
   if (!shown.length && items && items.length) {
     const line = document.createElement('div');
@@ -22115,6 +22252,7 @@ function renderCrescents(items) {
   for (const item of shown) {
     const row = document.createElement('div');
     row.className = 'event-row crescent-row';
+    row.dataset.observable = String(crescentVisible(item));
     row.dataset.night = item.night === '残月' ? 'waning' : 'waxing';
     row.title = `${item.session === 'sunset' ? '日落' : '日出'}时段；双击把时间设到最佳时刻`;
     const head = document.createElement('b');
@@ -22177,7 +22315,7 @@ function renderEvents(events) {
   for (const event of shown) {
     const row = document.createElement('div');
     row.className = 'event-row';
-    row.dataset.observable = event.observable ? 'true' : 'false';
+    row.dataset.observable = String(eventVisible(event));
     row.title = '双击把时间设到这一刻';
     const when = document.createElement('b');
     when.textContent = eventLocalText(event.when_utc, tz);
@@ -24374,7 +24512,7 @@ function setMoonLanguage(language) {
     button.textContent = state.moonLang === 'en' ? '中' : 'EN';
     button.setAttribute('aria-pressed', String(state.moonLang === 'en'));
   }
-  if (window.localStorage) window.localStorage.setItem('moon-readout-lang', state.moonLang);
+  saveMoonPreference('lang', state.moonLang);
   // The azimuth's compass word is generated, not markup, so it has to be
   // written again in the new language -- the `.zh`/`.en` spans cannot switch a
   // word the script produced.
@@ -24911,8 +25049,8 @@ function init() {
   }
 
   refreshSettingsList();
-  setMoonLanguage(window.localStorage &&
-    window.localStorage.getItem('moon-readout-lang') === 'en' ? 'en' : 'zh');
+  initMoonReadout();
+  setMoonLanguage(readMoonPreference('lang'));
   $('moon-lang').addEventListener('click', () => {
     setMoonLanguage(state.moonLang === 'en' ? 'zh' : 'en');
   });
@@ -25648,8 +25786,7 @@ function init() {
     // markup: the two stay in step even when a settings file changes the rest.
     setSelectionVisible(true);
   }
-  // 显示掩星: a layer the reader arms by hand.  With no live occultation it
-  // simply has nothing to draw.
+  // 显示掩星 draws only while a forecast occultation is live.
   if ($('occultation-track')) {
     const button = $('occultation-track');
     const sync = () => {

@@ -78,7 +78,7 @@ from moonlib.outlines import (  # noqa: E402
     outlines_available,
 )
 
-MAP_VERSION = "1.3.1"
+MAP_VERSION = "1.3.2"
 MAP_STATIC = Path(__file__).resolve().parent / "map"
 TILE_PX = 256
 MIN_ZOOM = 0
@@ -216,6 +216,22 @@ def _outline_payload(entry: Dict[str, Any]) -> Dict[str, Any]:
     elif geometry.get("type") == "MultiPolygon" and coordinates:
         payload["ring"] = coordinates[0][0]
     return payload
+
+
+def _mark_crater_families(rows: List[Dict[str, Any]]) -> None:
+    """Use the exact English parent name, even for groups missing their primary."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        if row["class"] != "crater":
+            continue
+        name = str(row.get("name_en") or "").strip()
+        if name:
+            parent = re.sub(r"\s+[A-Z]{1,2}$", "", name)
+            groups.setdefault(parent, []).append(row)
+    for parent, members in groups.items():
+        if len(members) > 1:
+            for row in members:
+                row["family_id"] = parent
 
 
 def _with_outline(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -707,6 +723,7 @@ class LunarMapService:
                     # A test double (or a caller) injected rows; adopt them and
                     # start watching from this stamp rather than replacing them.
                     self._features_stamp_cache = stamp
+                    _mark_crater_families(self._features)
                     return self._features
                 if stamp == self._features_stamp_cache:
                     return self._features
@@ -751,6 +768,7 @@ class LunarMapService:
                     in priority_index,
                 })
             rows.sort(key=lambda row: row["diameter_km"], reverse=True)
+            _mark_crater_families(rows)
             self._features = rows
             return rows
 
@@ -909,6 +927,14 @@ class LunarMapService:
             "outlines": want_outlines,
             "outlines_available": outlines_available(),
         }
+
+    def crater_family(self, query: Dict[str, Any]) -> Dict[str, Any]:
+        """Fetch only this group, independent of viewport density and size limits."""
+        family_id = query.get("id")
+        return {"features": [
+            _with_outline(row) for row in self.features()
+            if family_id and row.get("family_id") == family_id
+        ]}
 
     def search(self, query: Dict[str, Any]) -> Dict[str, Any]:
         text = _fold_search(query.get("q", ""))
@@ -2546,6 +2572,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.service.terrain_rebuild_status())
             if path == "/api/map/features":
                 return self._json(200, self.service.feature_query(query))
+            if path == "/api/map/crater-family":
+                return self._json(200, self.service.crater_family(query))
             if path == "/api/map/search":
                 return self._json(200, self.service.search(query))
             if path == "/api/map/meta":
