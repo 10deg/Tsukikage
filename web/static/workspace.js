@@ -13,7 +13,9 @@
   const overlayLayer = element('div', 'workspace-overlays');
   const controlsLayer = element('div', 'workspace-control-layer disk-head');
   const annotationLayer = element('div', 'workspace-annotation-layer');
-  overlayLayer.append(controlsLayer, annotationLayer);
+  overlayLayer.append(controlsLayer);
+  // The annotation drawers and charts share one stacking context.
+  layer.append(annotationLayer);
   const popupHeads = new WeakMap();
   const popupWindows = [];
   const panels = new Map();
@@ -84,7 +86,6 @@
   let activeMenu = null;
   let activePopup = null;
   let gesture = null;
-  let topLayer = 0;
   const popupResize = new ResizeObserver(() => { if (activePopup) positionPopup(activePopup); });
 
   function element(tag, className, text) {
@@ -227,7 +228,7 @@
       popup.fallbackFocus = fallbackFocus;
       onOpen?.();
       content.hidden = false;
-      content.style.zIndex = String(++topLayer);
+      content.style.zIndex = String(++workspaceLayerOrder);
       button.setAttribute('aria-expanded', 'true');
       activePopup = popup;
       if (popup.window) {
@@ -300,32 +301,27 @@
   const observationTools = element('div', 'workspace-observation-tools');
   observationTools.setAttribute('role', 'group');
   observationTools.setAttribute('aria-label', '观测工具');
-  function addQuickTool(button, name, label, tab) {
+  function addQuickTool(id, name, label, windowId) {
+    const button = byId(id);
     observationTools.append(icon(button, name, label));
-    const windowId = {chart: 'curve-window', skyPosition: 'sky-window', calculator: 'calculator-window'}[name]
-      || 'experiment-window';
     const backdrop = byId(windowId).closest('.sky-backdrop');
-    const reflect = () => button.setAttribute('aria-expanded', String(!backdrop.hidden
-      && (!tab || tab === state.experimentTab)));
+    const reflect = () => button.setAttribute('aria-expanded', String(!backdrop.hidden));
     button.setAttribute('aria-controls', windowId);
     reflect();
-    new MutationObserver(reflect).observe(backdrop, {attributes: true, subtree: true, attributeFilter: ['hidden']});
+    new MutationObserver(reflect).observe(backdrop, {attributes: true, attributeFilter: ['hidden']});
   }
-  addQuickTool(byId('sky-open'), 'skyPosition', '天空位置示意图');
-  addQuickTool(byId('curve-open'), 'chart', '曲线图');
-  for (const [tab, name] of [['sun', 'sunAltitude'], ['birthday', 'calendar']]) {
-    const button = element('button', 'ghost mini');
-    button.type = 'button';
-    button.addEventListener('click', () => openExperiment(tab, button));
-    addQuickTool(button, name, byId('experiment-tab-' + tab).textContent, tab);
-  }
-  addQuickTool(byId('experiment-open'), 'stereo', '裸眼3D', 'naked');
-  addQuickTool(byId('calculator-open'), 'calculator', '计算器');
-  document.querySelector('#experiment-window .experiment-tabs').hidden = true;
+  addQuickTool('sky-open', 'skyPosition', '天空位置示意图', 'sky-window');
+  addQuickTool('curve-open', 'chart', '曲线图', 'curve-window');
+  addQuickTool('sun-open', 'sunAltitude', '月面点太阳高度', 'experiment-window');
+  addQuickTool('birthday-open', 'calendar', '生日那天的月亮', 'birthday-window');
+  addQuickTool('experiment-open', 'stereo', '裸眼3D', 'naked-eye-window');
+  addQuickTool('calculator-open', 'calculator', '计算器', 'calculator-window');
   for (const [id, glyph, label] of [
     ['sky-close', 'close', '关闭天空位置'],
     ['curve-close', 'close', '关闭曲线图'],
-    ['experiment-close', 'close', '关闭特色功能'],
+    ['experiment-close', 'close', '关闭月面点太阳高度'],
+    ['birthday-close', 'close', '关闭生日那天的月亮'],
+    ['naked-eye-close', 'close', '关闭裸眼3D'],
     ['calculator-close', 'close', '关闭计算器'],
   ]) toolIcon(id, glyph, label).classList.add('workspace-action');
   layout.querySelector('.experiment-entry-row').hidden = true;
@@ -339,6 +335,112 @@
   layout.prepend(brand, toolbar);
   layout.append(statusPanel);
   layout.after(layer, overlayLayer);
+  for (const backdrop of document.querySelectorAll('.sky-backdrop, .event-backdrop')) {
+    layer.append(backdrop);
+  }
+
+  // Each tool keeps its own expanded rectangle, even while only the title
+  // bar is visible. Keep these records separate from dock/column placement.
+  const toolLayouts = toolNames.map(name => {
+    const backdrop = byId(name + '-backdrop');
+    const close = byId(name + '-close');
+    const panel = close.closest('[role="dialog"]');
+    const heading = panel.querySelector('.sky-heading, .event-window-heading');
+    const label = heading.firstChild.textContent.trim();
+    const key = storageKey + '.tool.' + name;
+    const actions = element('span', 'workspace-panel-actions workspace-tool-actions');
+    const fold = iconButton('minus', '折叠' + label);
+    const pin = iconButton('layerTop', '置顶' + label);
+    fold.id = name + '-fold';
+    pin.id = name + '-pin';
+    close.before(actions);
+    actions.append(fold, pin, close);
+    const chart = ['sky', 'curve', 'experiment'].includes(name);
+    const owner = chart ? state : state.eventWindowBoxes;
+    const field = chart ? name + 'Window' : panel.id;
+    let prefs;
+    try { prefs = JSON.parse(localStorage.getItem(key)); } catch { /* Storage disabled. */ }
+    const rect = prefs?.rect;
+    if (rect && [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
+        && rect.width > 0 && rect.height > 0) owner[field] = rect;
+    let collapsed = prefs?.collapsed === true;
+    let onTop = prefs?.onTop === true;
+
+    function paint() {
+      panel.classList.toggle('workspace-tool-folded', collapsed);
+      backdrop.classList.toggle('workspace-on-top', onTop);
+      icon(fold, collapsed ? 'expand' : 'minus', (collapsed ? '展开' : '折叠') + label);
+      fold.setAttribute('aria-expanded', String(!collapsed));
+      pin.title = (onTop ? '取消置顶' : '置顶') + label;
+      pin.setAttribute('aria-label', pin.title);
+      pin.setAttribute('aria-pressed', String(onTop));
+    }
+
+    function remember() {
+      try {
+        localStorage.setItem(key, JSON.stringify({rect: owner[field], collapsed, onTop}));
+      } catch { /* Keep the in-memory layout when storage is unavailable. */ }
+    }
+
+    function redraw() {
+      if (collapsed || backdrop.hidden) return;
+      if (name === 'sky') drawSky();
+      else if (name === 'curve') drawCurve();
+      else if (name === 'experiment') drawExperiment();
+      else if (name === 'naked-eye') sizeNakedEye();
+      else syncEventHorizontalScroll(panel.id);
+    }
+
+    function measureCalculator() {
+      // The initial calculator size comes from CSS and must be measured
+      // before a fold hides its contents.
+      const {left, top, width, height} = panel.getBoundingClientRect();
+      owner[field] = {left, top, width, height};
+      applyEventWindowBox(panel.id);
+    }
+
+    paint();
+    new MutationObserver(() => {
+      if (backdrop.hidden) remember();
+      else if (name === 'calculator' && !owner[field]) measureCalculator();
+    }).observe(backdrop, {attributes: true, attributeFilter: ['hidden']});
+    fold.addEventListener('click', () => {
+      collapsed = !collapsed;
+      paint();
+      if (!collapsed) {
+        if (name === 'sky') positionSkyWindow(false);
+        else if (name === 'curve') positionCurveWindow(false);
+        else if (name === 'experiment') positionExperimentWindow(false);
+        else applyEventWindowBox(panel.id);
+      }
+      remember();
+      requestAnimationFrame(redraw);
+    });
+    pin.addEventListener('click', () => {
+      onTop = !onTop;
+      paint();
+      raiseTool(name);
+      remember();
+    });
+    window.addEventListener('pagehide', () => { if (!backdrop.hidden) remember(); });
+    return function resetTool() {
+      collapsed = onTop = false;
+      paint();
+      delete owner[field];
+      for (const prop of ['left', 'top', 'width', 'height', 'transform']) panel.style.removeProperty(prop);
+      try { localStorage.removeItem(key); } catch { /* Storage disabled. */ }
+      if (backdrop.hidden) return;
+      raiseTool(name);
+      if (name === 'sky') positionSkyWindow(true);
+      else if (name === 'curve') positionCurveWindow(true);
+      else if (name === 'experiment') positionExperimentWindow(true);
+      else if (name === 'naked-eye') positionNakedEyeWindow();
+      else if (name === 'birthday') positionBirthdayWindow();
+      else if (name === 'calculator') measureCalculator();
+      else applyEventWindowBox(panel.id);
+      requestAnimationFrame(redraw);
+    };
+  });
 
   const disk = layout.querySelector('.view-disk');
   const live = layout.querySelector('.view-info');
@@ -358,7 +460,16 @@
   labelBar.classList.add('workspace-annotation-sidebar');
   labelBar.hidden = true;
   const labelHeading = element('div', 'workspace-annotation-heading');
-  labelHeading.append(element('h3', '', '地貌标注设置'));
+  function annotationClose(heading, toggle) {
+    const button = iconButton('close', '关闭' + heading);
+    button.classList.add('workspace-annotation-close');
+    button.addEventListener('click', () => {
+      toggle.click();
+      toggle.focus({preventScroll: true});
+    });
+    return button;
+  }
+  labelHeading.append(element('h3', '', '地貌标注设置'), annotationClose('地貌标注设置', annotationButton));
   const annotate = byId('annotate');
   annotate.textContent = '地貌标注';
   addActionIcon(annotate, 'layers');
@@ -390,10 +501,11 @@
     holder.replaceChildren(input, icon(element('span'), name));
     return holder;
   }
-  for (const [id, name, label] of [
-    ['anim-earthshine', 'earthshine', '动画地照'],
-    ['anim-annotated', 'terrain', '动画地貌与几何标注'],
-  ]) checkIcon(id, name, label);
+  for (const [id, name] of [['anim-earthshine', 'earthshine'], ['anim-annotated', 'terrain']]) {
+    const holder = byId(id).closest('label');
+    holder.className = 'workspace-state-toggle';
+    byId(id).after(icon(element('span'), name));
+  }
   const shadow = checkIcon('label-shadow', 'moon', '夜面标注');
   const labelReset = byId('label-reset');
   labelReset.classList.remove('icon');
@@ -704,11 +816,6 @@
       .observe(readout, {childList: true, characterData: true, subtree: true});
   }
 
-  function paintRange(input) {
-    const min = Number(input.min || 0), max = Number(input.max || 100);
-    const fraction = min === max ? 0 : (input.valueAsNumber - min) / (max - min);
-    input.style.setProperty('--ui-range', (100 * fraction).toFixed(2) + '%');
-  }
   for (const input of document.querySelectorAll('input[type="range"]')) {
     paintRange(input);
     input.addEventListener('input', () => queueMicrotask(() => paintRange(input)));
@@ -784,7 +891,6 @@
     ['disk-mirror-v', 'vertical', '垂直镜像'],
     ['mirror-h', 'horizontal', '结果水平镜像'],
     ['mirror-v', 'vertical', '结果垂直镜像'],
-    ['mesh-reset', 'reset', '复位选框'],
     ['events-start-sync', 'clockwise', '同步开始时间'],
     ['events-end-sync', 'clockwise', '同步结束时间'],
     ['settings-load', 'folder', '导入设置文件'],
@@ -833,6 +939,7 @@
     const toggle = element('button', 'ghost mini', heading);
     toggle.type = 'button';
     toggle.setAttribute('aria-controls', drawer.id);
+    columnHead.append(annotationClose(heading, toggle));
     const setOpen = open => {
       drawer.hidden = !open;
       toggle.setAttribute('aria-expanded', String(open));
@@ -1073,7 +1180,7 @@
   diameter.setAttribute('aria-label', '视直径修正');
   diameter.title = '视直径修正 · ' + diameter.title;
   halo.setAttribute('aria-label', '光晕');
-  display.append(earthshine, halo, diameter);
+  display.append(halo, earthshine, diameter);
   const skyToggle = toolIcon('disk-sky-angle', 'sky', '模拟真实天空');
   const skyGroup = element('div', 'workspace-simulation-pair');
   skyGroup.setAttribute('role', 'group');
@@ -1089,7 +1196,7 @@
 
   const lunar = left.querySelector('.group.grow');
   const moonHeading = lunar.querySelector('.moon-head');
-  const moonSettings = cornerPopup('sliders', '升落与中天设置', byId('moon-rise-set-settings'),
+  const moonSettings = cornerPopup('sliders', '月球信息设置', byId('moon-rise-set-settings'),
     moonHeading, {beside: 'right'});
   moonSettings.id = 'moon-settings-button';
   moonHeading.append(moonSettings);
@@ -1412,7 +1519,7 @@
     });
   }
 
-  function setSimpleMode(enabled) {
+  function setSimpleMode(enabled, restoring = false) {
     if (enabled === Boolean(compactState)) return;
     closeMenu();
     closePopup();
@@ -1431,7 +1538,12 @@
     simple.setAttribute('aria-pressed', String(enabled));
     simple.title = enabled ? '将实时特写和模拟结果移到浮窗' : '将实时特写和模拟结果停靠到右栏';
     paintPanel(forecast);
-    requestAnimationFrame(() => { placeDefaultFloats(); fitAll(); centreDisk(); });
+    requestAnimationFrame(() => {
+      placeDefaultFloats();
+      fitAll();
+      if (restoring) fitCanvas(views.disk, true);
+      else centreDisk();
+    });
   }
 
   function compactDockAvailable() {
@@ -1523,7 +1635,7 @@
 
   function raise(item) {
     if (item.panel.parentElement !== floatingLayer(item)) return;
-    item.panel.style.setProperty('--workspace-window-order', String(++topLayer));
+    item.panel.style.setProperty('--workspace-window-order', String(++workspaceLayerOrder));
     item.panel.classList.toggle('workspace-on-top', !!item.onTop);
   }
 
@@ -1769,7 +1881,7 @@
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) target.addEventListener(type, finishDrag);
   }
 
-  function save() {
+  function panelLayout() {
     const columns = dockList.map(dock => dock ? [...dock.children].map(node => node.dataset.workspacePanel).filter(Boolean) : []);
     const states = Object.fromEntries([...panels.values()].map(item => [item.id, {
       collapsed: item.id === 'events' && compactState ? compactState.forecast : !!item.collapsed,
@@ -1777,16 +1889,19 @@
       home: dockList.indexOf(item.home), index: item.index, x: item.x, y: item.y,
       width: item.width, height: item.height, placed: item.placed,
     }]));
+    return {version: 7, columns, states};
+  }
+
+  function save() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({version: 7, columns, states}));
+      localStorage.setItem(storageKey, JSON.stringify(panelLayout()));
     } catch {
       // The workspace is usable with browser storage disabled.
     }
   }
 
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch { saved = null; }
-  if (Array.isArray(saved?.columns)) {
+  function restorePanels(saved) {
+    if (!Array.isArray(saved?.columns)) return;
     saved.columns.forEach((column, index) => {
       const dock = restoreDock(index);
       if (!dock || !Array.isArray(column)) return;
@@ -1795,6 +1910,7 @@
         if (item && !item.permanentFloat && !item.panel.contains(dock)) {
           dock.append(item.panel);
           item.home = dock;
+          for (const key of ['left', 'top', 'z-index', 'width', 'height']) item.panel.style.removeProperty(key);
         }
       }
     });
@@ -1806,6 +1922,7 @@
       item.panel.classList.toggle('workspace-on-top', item.onTop);
       if (item.permanentFloat) {
         item.placed = saved.version >= 5 ? previous.placed === true : previous.floating === true;
+        item.width = item.height = undefined;
         if (item.placed) {
           if (Number.isFinite(previous.width) && previous.width > 0) item.width = previous.width;
           if (Number.isFinite(previous.height) && previous.height > 0) item.height = previous.height;
@@ -1820,12 +1937,62 @@
       paintPanel(item);
     }
   }
+  try { restorePanels(JSON.parse(localStorage.getItem(storageKey))); } catch { /* Storage disabled. */ }
   // A previously positioned preview takes precedence over the new default.
   if (compactPreviews.some(item => item.placed) || forecast.panel.parentElement !== events) {
     placePagePreviews();
     syncTaskTabs();
     placeDefaultFloats();
-  } else setSimpleMode(true);
+  } else setSimpleMode(true, true);
+
+  // Only main workspace panels participate. Independent tools have their own
+  // local preferences and are never opened or repositioned by a .conf file.
+  window.moonWorkspaceSettings = {
+    collect() {
+      return {
+        ...panelLayout(),
+        compact: !!compactState,
+        detached: compactPreviews.filter(item => compactState?.detached.has(item)).map(item => item.id),
+        task: state.procTab || 'events',
+        previews: !!forecast.collapsed,
+        details: lunarDetails.open,
+        clock: !clockEditor.hidden,
+        annotations: !annotationTools.hidden,
+        drawers: annotationToggles.filter(entry => !entry.drawer.hidden).map(entry => entry.drawer.id),
+        coordinates: !selectionInputs.hidden,
+        resultTools: !resultExtras.hidden,
+        pan: diskBody.dataset.pointerMode === 'pan',
+      };
+    },
+    apply(saved) {
+      if (!saved || typeof saved !== 'object') return;
+      if (Array.isArray(saved.columns)) {
+        setSimpleMode(false, true);
+        restorePanels(saved);
+        if (saved.compact === true) {
+          setSimpleMode(true, true);
+          for (const item of compactPreviews) {
+            if (Array.isArray(saved.detached) && saved.detached.includes(item.id)) compactState.detached.add(item);
+          }
+          syncCompactPreviews();
+        } else placePagePreviews();
+        if (typeof saved.previews === 'boolean') forecast.collapsed = saved.previews;
+        if (['events', 'animation', 'model'].includes(saved.task)) setProcTab(saved.task, true);
+        paintPanel(forecast);
+        syncTaskTabs();
+        placeDefaultFloats();
+      }
+      if (typeof saved.details === 'boolean') lunarDetails.open = saved.details;
+      if (typeof saved.clock === 'boolean') expandClock(saved.clock);
+      if (typeof saved.annotations === 'boolean') setAnnotationToolbarExpanded(saved.annotations);
+      if (Array.isArray(saved.drawers)) {
+        for (const entry of annotationToggles) entry.setOpen(saved.drawers.includes(entry.drawer.id));
+      }
+      if (typeof saved.coordinates === 'boolean') coordinateTools.setExpanded(saved.coordinates);
+      if (typeof saved.resultTools === 'boolean') resultToolsToggle.setExpanded(saved.resultTools);
+      if (typeof saved.pan === 'boolean') setPanMode(saved.pan);
+    },
+  };
 
   const annotationVisibility = new MutationObserver(entries => {
     placeAnnotationFloats();
@@ -1852,18 +2019,21 @@
       event.stopImmediatePropagation();
       closePopup(true);
     } else if (!labelBar.hidden && (labelBar.contains(document.activeElement) || document.activeElement === annotationButton)) {
+      event.preventDefault();
       setLabelControls(false);
       annotationButton.focus();
     } else {
       const opened = annotationToggles.find(({drawer, toggle}) => !drawer.hidden
         && (drawer.contains(document.activeElement) || document.activeElement === toggle));
       if (opened) {
+        event.preventDefault();
         opened.setOpen(false);
         opened.toggle.focus();
-      } else if (activeMenu) closeMenu(true);
+      } else if (activeMenu) { event.preventDefault(); closeMenu(true); }
       else if (!annotationTools.hidden && (annotationTools.contains(document.activeElement)
           || annotationControls.contains(document.activeElement)
           || document.activeElement === annotationFold)) {
+        event.preventDefault();
         setAnnotationToolbarExpanded(false);
         annotationFold.focus();
       }
@@ -1911,6 +2081,7 @@
   })).observe(byId('body-info'));
 
   reset.addEventListener('click', () => {
+    for (const resetTool of toolLayouts) resetTool();
     setSimpleMode(false);
     if (diskBody.dataset.touchSelection) setTouchSelection();
     smallFloats.forEach(restore => restore());

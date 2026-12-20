@@ -68,7 +68,9 @@ from moonlib.annotations import (  # noqa: E402
     annotation_catalogue,
     feature_class,
 )
-from moonlib.features import load_nomenclature_meta, load_priority_features  # noqa: E402
+from moonlib.features import (  # noqa: E402
+    load_crater_labels, load_nomenclature_meta, load_priority_features,
+)
 from moonlib.photoproject import (  # noqa: E402
     project_points, sample_pixels as _sample_photo, validate_project as _validate_photo_project,
 )
@@ -78,8 +80,9 @@ from moonlib.outlines import (  # noqa: E402
     outlines_available,
 )
 
-MAP_VERSION = "1.3.2"
+MAP_VERSION = "1.3.3"
 MAP_STATIC = Path(__file__).resolve().parent / "map"
+CRATER_LABELS = MAP_STATIC / "crater_labels_v5_1.csv"
 TILE_PX = 256
 MIN_ZOOM = 0
 #: The globe may fetch regional windows far past the flat map's z8; the tile
@@ -705,14 +708,14 @@ class LunarMapService:
         """Identity of the editable catalogue files, so a correction reloads."""
         data = Path(moonlib.__file__).resolve().parent / "data"
         stamp = []
-        for name in ("lunar_features.csv", "lunar_nomenclature.csv",
-                     "lunar100.csv"):
-            path = data / name
+        for path in (data / "lunar_features.csv", data / "lunar_nomenclature.csv",
+                     data / "lunar_nomenclature_meta.csv", data / "lunar100.csv",
+                     CRATER_LABELS):
             try:
                 stat = path.stat()
             except OSError:
                 continue
-            stamp.append((name, stat.st_mtime_ns, stat.st_size))
+            stamp.append((path.name, stat.st_mtime_ns, stat.st_size))
         return tuple(stamp)
 
     def features(self) -> List[Dict[str, Any]]:
@@ -731,6 +734,7 @@ class LunarMapService:
             rows: List[Dict[str, Any]] = []
             meta_index = load_nomenclature_meta()
             priority_index = load_priority_features()
+            crater_labels = load_crater_labels(CRATER_LABELS)
             try:
                 catalogue = annotation_catalogue()
             except Exception:
@@ -745,7 +749,9 @@ class LunarMapService:
                 cls = feature_class(kind, max(0.0, diameter))
                 name_en = str(getattr(feature, "name_en", "") or "").strip()
                 name_zh = str(getattr(feature, "name_zh", "") or "").strip()
-                rows.append({
+                meta = meta_index.get(" ".join(name_en.split()).casefold(), {})
+                fid = meta.get("Feature ID", "")
+                row = {
                     "id": index,
                     "name": name_zh or name_en,
                     "name_en": name_en,
@@ -758,15 +764,14 @@ class LunarMapService:
                     "layer": cls,
                     "note": str(getattr(feature, "note", "") or ""),
                     "lunar100": getattr(feature, "lunar100", None),
-                    "meta": meta_index.get(
-                        " ".join(name_en.split()).casefold(), {}
-                    ),
-                    "feature_id": meta_index.get(
-                        " ".join(name_en.split()).casefold(), {}
-                    ).get("Feature ID", ""),
+                    "meta": meta,
+                    "feature_id": fid,
                     "priority": " ".join(name_en.split()).casefold()
                     in priority_index,
-                })
+                }
+                if cls == "crater" and fid in crater_labels:
+                    row["label_center"] = crater_labels[fid]
+                rows.append(row)
             rows.sort(key=lambda row: row["diameter_km"], reverse=True)
             _mark_crater_families(rows)
             self._features = rows
@@ -881,6 +886,13 @@ class LunarMapService:
                 return west - margin <= lon <= east + margin
             return lon >= west - margin or lon <= east + margin
 
+        def intersects(centre: Dict[str, Any], radius: float) -> bool:
+            lat = centre["lat"]
+            if not south - radius <= lat <= north + radius:
+                return False
+            margin = min(180.0, radius / max(0.05, math.cos(math.radians(lat))))
+            return in_lon(centre["lon"], margin)
+
         want_outlines = str(query.get("outlines", "") or "") in ("1", "true", "yes")
         shown: List[Dict[str, Any]] = []
         total = 0
@@ -895,18 +907,10 @@ class LunarMapService:
             radius_deg = (
                 math.degrees((diameter / 2.0) / 1737.4) if diameter > 0.0 else 0.0
             )
-            if radius_deg > 0.0:
-                lat = float(row["lat"])
-                lon = float(row["lon"])
-                if not (south - radius_deg <= lat <= north + radius_deg):
-                    continue
-                lon_margin = min(
-                    180.0,
-                    radius_deg / max(0.05, math.cos(math.radians(lat))),
-                )
-                if not in_lon(lon, lon_margin):
-                    continue
-            elif not (south <= row["lat"] <= north and in_lon(row["lon"])):
+            # A calibrated rim can reach the viewport before either centre.
+            # Retain searches by the original location as well.
+            anchor = row.get("label_center")
+            if not intersects(row, radius_deg) and not (anchor and intersects(anchor, radius_deg)):
                 continue
             if (row["diameter_km"] < min_diameter
                     and row["class"] not in _POINT_CLASSES
@@ -1149,6 +1153,14 @@ class LunarMapService:
         height_m = _finite(query.get("height_m"), 0.0)
         observer = moonlib.Observer(lat=lat, lon=lon, height_km=height_m / 1000.0)
         state = moonlib.moon_state(observer=observer, when=when)
+        view = moonlib.view_geometry(observer, state.when_utc)
+        options = moonlib.RiseSetOptions(
+            limb=query.get("limb", "upper_limb"),
+            diameter=query.get("diameter", "apparent"),
+            transit=query.get("transit", "meridian"),
+            refraction=query.get("refraction", "1") != "0",
+        )
+        events = moonlib.rise_set_transit(observer, state.et, options=options)
         lib = state.libration
         phase = state.phase
         return {
@@ -1162,6 +1174,13 @@ class LunarMapService:
                 "lon": float(lib.sub_earth_lon_deg),
                 "lat": float(lib.sub_earth_lat_deg),
             },
+            # Keep sub_earth geocentric for the map overlays. Only the readout
+            # changes origin, just as it does in the illumination simulator.
+            "sub_observer": {
+                "lon": float(view.libration_lon_deg),
+                "lat": float(view.libration_lat_deg),
+            },
+            "rise_set": events.to_dict(),
             "colongitude": float(lib.colongitude_deg),
             "phase": {
                 "label": phase.label,
@@ -1169,6 +1188,8 @@ class LunarMapService:
                 "name_en": phase.name_en,
                 "illumination_percent": float(phase.illuminated_percent_geo),
                 "phase_angle_deg": float(phase.phase_angle_geo_deg),
+                "illumination_percent_topo": float(phase.illuminated_percent_topo),
+                "phase_angle_topo_deg": float(phase.phase_angle_topo_deg),
                 "age_days": float(phase.age_days),
             },
             "moon": {
@@ -1177,6 +1198,7 @@ class LunarMapService:
                 "distance_km": float(state.geo_distance_km),
                 "topo_distance_km": float(state.topo_distance_km),
                 "angular_diameter_arcsec": float(state.angular_diameter_arcsec),
+                "angular_diameter_geo_arcsec": moonlib.angular_diameter_arcsec(state.geo_distance_km),
                 "ra_hours": float(state.ra_hours),
                 "dec_deg": float(state.dec_deg),
                 "elongation_deg": float(state.elongation_deg),

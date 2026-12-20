@@ -55,6 +55,8 @@ const state = {
   psfAuto: null,       // diffraction-ring values the 自动 placeholders stand for
   regionInfo: null,    // region block of the last close-up, for pixel <-> lon/lat
   labelsOn: false,     // show named landforms on the pictures
+  autoDensity: true,
+  regionDensity: null, // the two close-ups share one frame and layout
   labels: { disk: null, region: null },   // last plans, in frame pixels
   manualMarks: [],     // {id, lon, lat, text}: Ctrl-click anchors, on every view
   temporaryMarks: [], // display-only lunographic points
@@ -68,6 +70,8 @@ const state = {
   downloads: { disk: null, raw: null, proc: null },  // what each target last made
   diskAbort: null,     // the preview request in flight, aborted by a newer one
   features: null,      // the searchable landform index, fetched once
+  phaseOutlines: [],
+  phaseRoundOutlines: [],
   moonLang: 'zh',      // the Moon readout's own language
   moonOrigin: 'topo',
   animationId: null,   // the background animation job being polled, if any
@@ -143,7 +147,6 @@ const state = {
     last: 0,
   },
   experimentOpen: false,
-  experimentTab: 'sun',
   experimentWindow: null, // {left, top, width, height}; kept between opens
   experimentWindowDrag: null,
   experimentFilter: null, // {min, max}: the 太阳高度范围 the table is filtered by
@@ -166,12 +169,11 @@ const state = {
   diskGenerateBusy: false,
   diskGenerateAbort: null,
   nakedEyeOpen: false,
-  nakedEyeInfo: null,       // {time, sites, items} for the two stations
-  nakedEyeInfoSeq: 0,
-  nakedEyeInfoTimer: null,
-  nakedEyeImages: null,     // {first, second, width, height, time, sites}
-  nakedEyeBusy: false,
-  nakedEyeSeq: 0,
+  nakedEyeImages: null,
+  nakedEyeAbort: null,
+  nakedEyeMode: 'parallel',
+  nakedEyeWidths: {},
+  nakedEyeAngleAuto: true,
   calculatorResult: null,
   calculatorQuerySeq: 0,
   calculatorBusy: false,
@@ -244,8 +246,8 @@ const LAND_CLASSES = [
       + '100 个目视观测目标。前 3 项（月球本体、地照、月海/月陆二分）没有月面点，'
       + '不参与标注；其余 97 项各自按表中的原名与序号标注，选中后全部显示、不受密度限制，'
       + '月溪、辐射纹、区域等没有直径的项目只画点。' },
-  { key: 'libration',    zh: '天平动目标',             en: 'Libration target',      color: '#c7d8e6',
-    title: '极限天平动观测目标：从随机天平动目标表读取，按各自的月面坐标标注；'
+  { key: 'libration',    zh: '极端天平动目标',         en: 'Extreme libration target',      color: '#c7d8e6',
+    title: '极端天平动目标：从随附的天平动目标表读取，按各自的月面坐标标注；'
       + '与 Lunar 100 一样是独立观测列表，选中后按目标显示。' },
   { key: 'other',        zh: '其他',                 en: 'Other',                color: '#b9bec9' },
 ];
@@ -579,13 +581,17 @@ function diskScreenCentre() {
   return {x, y};
 }
 
-function setDiskMirrorMode(mode) {
+function syncDiskMirrorMode(mode) {
   state.diskMirror = mode === 'horizontal' || mode === 'vertical' ? mode : 'none';
   for (const [id, value] of [['disk-mirror-h', 'horizontal'],
                              ['disk-mirror-v', 'vertical']]) {
     const button = $(id);
     if (button) button.setAttribute('aria-pressed', String(state.diskMirror === value));
   }
+}
+
+function setDiskMirrorMode(mode) {
+  syncDiskMirrorMode(mode);
   const frame = state.diskRenderRequest;
   // Mirror the displayed exposure, including its time and illumination.
   refreshDisk(frame ? {
@@ -836,14 +842,12 @@ function wireDoubleClickReset(ids) {
   }
 }
 
-/** The sliders a double-click resets: 后期处理's axis controls, and the label
- *  density, which is the same kind of thing on the other side of the page. */
+/** Processing sliders. The label slider restores its adaptive mode separately. */
 const RESETTABLE_SLIDERS = [
   'seeing', 'seeing-num', 'blur-strength', 'diffraction', 'sharpen-radius',
   'sharpen-radius-num', 'sharpen-strength', 'contrast', 'brightness', 'saturation',
   'gain', 'offset', 'gamma',
   'noise-poisson', 'noise-gaussian', 'image-rotation', 'image-rotation-num',
-  'label-density',
 ];
 
 /** 模拟设置: the resolution and the light. */
@@ -996,10 +1000,10 @@ function stepObservationTime(unit, amount) {
  * 事件预报 used to be the plural case -- eight decade/month/week buttons that
  * slid the whole window.  It has none any more: its two ends are typed, and a
  * search window is not something a reader walks a decade at a time. */
-function nudgeRange(step, ids, label) {
+function nudgeRange(step, ids, label, withSeconds = false) {
   const fields = ids.map((id) => $(id)).filter(Boolean);
   if (fields.length !== ids.length) return;
-  const next = fields.map((field) => shiftInstant(field.value, step));
+  const next = fields.map((field) => shiftInstant(field.value, step, withSeconds));
   if (next.some((value) => !value)) return;
   fields.forEach((field, index) => { field.value = next[index]; });
   setStatus(`${label} ${step} → ${next.join(' … ')}`);
@@ -1017,20 +1021,18 @@ function wireRangeNudges() {
     'anim-end': { ids: ['anim-end'], label: '动画结束' },
     'experiment': { ids: ['experiment-start', 'experiment-end'], label: '实验范围' },
     'birthday': { ids: ['birthday-when'], label: '生日时间' },
-    'naked-eye': { ids: ['naked-eye-time'], label: '裸眼 3D 时间' },
     'calc-landform': { ids: ['calc-landform-start', 'calc-landform-end'], label: '观测窗口' },
   };
   for (const button of document.querySelectorAll('[data-nudge]')) {
     const range = ranges[button.dataset.range];
     if (!range) continue;
     button.addEventListener('click', () => {
-      nudgeRange(button.dataset.nudge, range.ids, range.label);
+      nudgeRange(button.dataset.nudge, range.ids, range.label, range.withSeconds);
       // 生成动画's own rows: the span line is the answer to "and how long is
       // that now", so it follows every way the range can be moved.  The
       // experiment's nudge row moves both ends together, so it re-asks too.
       if (range.ids.some((id) => id.startsWith('anim-'))) refreshAnimationPlan();
       if (range.ids.includes('experiment-start')) autoRefreshExperiment();
-      if (button.dataset.range === 'naked-eye') refreshNakedEyeInfo();
     });
   }
 }
@@ -1464,10 +1466,11 @@ function effectiveSelectionAspect() {
  * connected across the disk with a jump.  ``closed`` is true only when the
  * whole loop is visible.
  */
-function projectGroundPoint(camera, x, y, geom = diskGeom(), basis = cameraBasis(geom)) {
+function projectGroundPoint(camera, x, y, geom = diskGeom(), basis = cameraBasis(geom), elevationKm = 0) {
   const point = groundSurfacePoint(camera, x, y);
-  if (!point || dot3(point, camera.origin) < camera.radiusKm ** 2) return null;
-  const n = point.map(value => value / camera.radiusKm);
+  const radius = camera.radiusKm + elevationKm;
+  if (!point || dot3(point, camera.origin) < camera.radiusKm * radius) return null;
+  const n = point.map(value => value / camera.radiusKm * (radius / camera.radiusKm));
   const { k, s } = cameraScale(geom);
   const divisor = 1 + k * dot3(n, basis.forward);
   return {
@@ -1702,10 +1705,17 @@ function clampSelectionCentre(lon, lat) {
 
 /** Apply the centre cap to the live selection, if it is an ellipse. */
 function clampSelectionInPlace() {
-  // A 3D globe has no outer circle to stay inside: the patch may be centred
-  // anywhere, including past the limb.  The flat preview still uses the cap.
-  if (state.view3d) return false;
   const s = state.selection;
+  // The centre is free on the globe, but every corner must lie on the
+  // sphere in the patch's own tangent frame. Keep the aspect intact.
+  if (state.view3d && s) {
+    const aspect = shapeAspect();
+    const long = Math.max(aspect, 1 / aspect);
+    const limit = 0.9995 / (selectionEllipse() ? long : Math.hypot(1, long));
+    if (s.radiusFraction <= limit) return false;
+    state.selection = {...s, radiusFraction: limit};
+    return true;
+  }
   if (!s || !selectionEllipse() || !selectionCorrected()) return false;
   const clamped = clampSelectionCentre(s.lon, s.lat);
   if (!clamped.clamped) return false;
@@ -2514,6 +2524,7 @@ function setView3d(on) {
     }
   }
   state.view3d = !!on;
+  if (entering && clampSelectionInPlace()) syncSelectionInputs();
   const button = $('view-3d');
   if (button) button.setAttribute('aria-pressed', String(state.view3d));
   // The measurement is a flat-sky tool: a line on the globe would need the
@@ -4102,8 +4113,8 @@ function surfacePatchGeometry(s, ellipse) {
   const fraction = Math.max(0.004,
     Math.min(0.999, Number(s.radiusFraction) || 0.1));
   const aspect = Math.max(0.05, Math.min(20, shapeAspect()));
-  const halfU = Math.asin(Math.min(0.999, fraction));
-  const halfV = Math.asin(Math.min(0.999, fraction * aspect));
+  const halfU = Math.asin(Math.min(0.999, fraction / Math.min(1, aspect)));
+  const halfV = Math.asin(Math.min(0.999, fraction * Math.max(1, aspect)));
   const at = (x, y) => {
     const tx = x * halfU;
     const ty = y * halfV;
@@ -4325,7 +4336,7 @@ function globeSelectionScreen() {
     ? Math.sin(angular * Math.PI / 360) : 0;
   const scale = shape.surface ? 1 : (sine > 1e-9 ? 1 / sine : 1);
   const at = (direction) => direction
-    ? globePixelFromDirection(direction, shape.centre, scale) : null;
+    ? globePixelFromDirection(direction, shape.surface ? null : shape.centre, scale) : null;
   const points = shape.directions.map(at).filter(Boolean);
   const corners = shape.corners.map(at).filter(Boolean);
   const edges = globeSelectionEdgeDirections(shape)
@@ -4543,6 +4554,20 @@ function resizeGlobeSelectionByEdge(drag, p) {
   };
 }
 
+/** Like the flat selector, the press and pointer are opposite corners. */
+function globeDragBox(anchor, point) {
+  const mid = globeScreenToLonLat((anchor.x + point.x) / 2, (anchor.y + point.y) / 2);
+  if (!mid) return null;
+  const w = Math.max(6, Math.abs(point.x - anchor.x) / 2);
+  const h = Math.max(6, Math.abs(point.y - anchor.y) / 2);
+  const aspect = lockActive() ? cameraAspect() : clamp(h / w, 0.05, 20);
+  const short = Math.max(w * Math.min(1, aspect), h / Math.max(1, aspect));
+  return {
+    lon: mid.lon, lat: mid.lat, rotationDeg: 0, aspect,
+    radiusFraction: Math.max(0.004, short / Math.max(1, globe3dRadius())),
+  };
+}
+
 /** Pointer move for a 3D selection edit. */
 function moveGlobeSelection(event, drag) {
   const p = diskPixelPoint(event);
@@ -4570,17 +4595,8 @@ function moveGlobeSelection(event, drag) {
     const next = resizeGlobeSelectionByEdge(drag, p);
     if (next) state.selection = next;
   } else if (drag.mode === 'new3d') {
-    const dx = p.x - drag.anchor.x;
-    const dy = p.y - drag.anchor.y;
-    const radius = Math.hypot(dx, dy) / Math.max(1, globe3dRadius());
-    const aspect = lockActive() ? cameraAspect()
-      : (Math.abs(dx) > 1e-6 ? Math.abs(dy / dx) : 1);
-    state.selection = {
-      lon: drag.ground.lon, lat: drag.ground.lat,
-      radiusFraction: Math.max(0.004, Math.min(1.4, radius)),
-      rotationDeg: 0,
-      aspect: Math.max(0.05, Math.min(20, aspect)),
-    };
+    const box = globeDragBox(drag.anchor, p);
+    if (box) state.selection = box;
   } else if (drag.mode === 'rotate3d') {
     const centre = drag.centre;
     const angle = Math.atan2(p.y - centre.y, p.x - centre.x);
@@ -4594,19 +4610,10 @@ function moveGlobeSelection(event, drag) {
 function drawGlobeSelection(ctx, width, height, dpr) {
   const px = dpr;
   const color = views.disk.transformTarget ? WORKSPACE_SELECTION_COLOR : SELECTION_COLOR;
-  const shape = globeSelectionGeometry();
+  const shape = globeSelectionScreen();
   if (!shape) return;
-  const angular = Number(state.geometry && state.geometry.angular_diameter_deg);
-  const sine = Number.isFinite(angular) && angular > 0
-    ? Math.sin(angular * Math.PI / 360) : 0;
-  const scale = shape.surface ? 1 : (sine > 1e-9 ? 1 / sine : 1);
-  const overlayOf = (direction) => {
-    if (!direction) return null;
-    const globe = globePixelFromDirection(direction, shape.centre, scale);
-    return imageToOverlay(globe.x, globe.y);
-  };
-  const edges = globeSelectionEdgeDirections(shape)
-    .map((edge) => edge.map(overlayOf).filter(Boolean));
+  const overlayOf = point => point && imageToOverlay(point.x, point.y);
+  const edges = shape.edges.map(edge => edge.map(overlayOf));
   for (const pass of [
     { color: SELECTION_SHADOW, width: 2 * px },
     { color, width: 0.85 * px },
@@ -4859,8 +4866,8 @@ const DENSITY_MAX = 1.5;
 /** The label layer of each view, drawn over its picture. */
 const LABEL_LAYERS = { disk: 'labels-disk', raw: 'labels-raw', proc: 'labels-proc' };
 
-function densitySettings() {
-  const raw = Number($('label-density').value);
+function densitySettings(value = $('label-density').value) {
+  const raw = Number(value);
   const at = Number.isFinite(raw)
     ? Math.max(0, Math.min(DENSITY_MAX, raw)) : 0.5;
   const first = DENSITY_RANGE.labels[0];
@@ -4881,9 +4888,46 @@ function densitySettings() {
   };
 }
 
+// The map thins a catalogue before layout. The simulator asks the server to
+// lay out an entire frame, so budget by its displayed area in square ems.
+// Invert the existing slider curve and leave the range past the first stop
+// for deliberate manual overrides.
+function adaptiveDensity(viewName) {
+  const disk = viewName === 'disk';
+  const view = disk ? 'disk' : 'raw';
+  const frame = frameSize(view);
+  const area = disk ? Math.PI * diskGeom().radius ** 2 : frame.width * frame.height;
+  const em = labelScreenFontPx(view);
+  const budget = Math.max(1, Math.round(area * (screenScale(view) / em) ** 2 / 65));
+  const [low, middle, high] = DENSITY_RANGE.labels;
+  const value = budget <= middle
+    ? 0.5 * (budget - low) / (middle - low)
+    : 0.5 + (DENSITY_MAX - 0.5) * Math.pow((budget - middle) / (high - middle), 1 / 1.2);
+  return Math.min(1, Math.round(value * 100) / 100);
+}
+
+function viewDensity(viewName) {
+  return state.autoDensity && viewName === 'region' && state.regionDensity !== null
+    ? densitySettings(state.regionDensity) : densitySettings();
+}
+
 function updateDensityLabel() {
-  const settings = densitySettings();
-  $('density-value').textContent = String(settings.labels);
+  const slider = $('label-density');
+  const disk = densitySettings().labels;
+  const region = viewDensity('region').labels;
+  const mode = state.autoDensity ? '自动' : '手动';
+  const detail = disk === region ? `上限 ${disk} 条` : `全月面 ${disk} 条，局部 ${region} 条`;
+  $('density-value').textContent = String(disk);
+  slider.setAttribute('aria-valuetext', mode + '，' + detail);
+  slider.title = mode + '，' + detail + '。手动调节后固定，双击或复位恢复自动';
+  paintRange(slider);
+}
+
+function syncAutoDensity(force = false) {
+  if (!state.autoDensity || (!force && labelLockOn())) return;
+  if (state.geometry && state.diskImage) $('label-density').value = String(adaptiveDensity('disk'));
+  state.regionDensity = state.rawImage ? adaptiveDensity('region') : null;
+  updateDensityLabel();
 }
 
 /** Which name the labels carry: the official Chinese one, English, or both. */
@@ -4902,7 +4946,7 @@ function updateClassesAllButton() {
   const button = $('classes-all');
   if (!button) return;
   const boxes = [...document.querySelectorAll('#label-classes input[type="checkbox"]')];
-  const allOn = boxes.length > 0 && boxes.every((box) => box.checked);
+  const allOn = boxes.length > 0 && boxes.every((box) => box.checked || box.parentElement?.hidden);
   button.textContent = allOn ? '全不选' : '全选';
   button.title = allOn ? '把所有地貌分类都关掉' : '把所有地貌分类都打开';
 }
@@ -4926,7 +4970,6 @@ function resetClasses() {
     suppressClassRefresh = false;
   }
   updateClassesAllButton();
-  refreshLabelPlans();
 }
 
 /** The label switch follows a manual change of what is drawn.
@@ -5011,6 +5054,8 @@ function buildClassToggles() {
   for (const entry of orderedClasses()) {
     const chip = document.createElement('label');
     chip.className = 'cls-chip';
+    // Keep the fallback key for saved settings, visible only when populated.
+    chip.hidden = entry.key === 'other';
     chip.dataset.on = DEFAULT_OFF_CLASSES.includes(entry.key) ? 'false' : 'true';
     chip.dataset.class = entry.key;
     chip.title = entry.title || `${entry.zh} / ${entry.en}`;
@@ -5052,7 +5097,9 @@ function fillClassCounts(classes) {
   for (const chip of document.querySelectorAll('.cls-chip em')) {
     const count = byKey[chip.dataset.count];
     chip.textContent = count ? String(count) : '';
+    if (chip.dataset.count === 'other') chip.parentElement.hidden = !count;
   }
+  updateClassesAllButton();
 }
 
 /** Screen pixels (CSS) that one frame pixel covers in a view right now.
@@ -6090,9 +6137,8 @@ function addManualMark(viewName, event) {
 /** 双击地貌标注：把手里的名字和坐标放进剪贴板。
  *
  * The selected feature is already pinned in the coordinate HUD; copying it out
- * is the step that turns "which crater is that" into a note.  The text is the
- * caption the picture uses plus the same signed coordinate format the readout
- * shows, so it can be pasted into a log without reformatting.
+ * is the step that turns "which crater is that" into a note. Expand satellite
+ * letters so a copied coordinate still identifies its parent.
  */
 async function copySelectedFeatureText(viewName, event) {
   const point = overlayPoint(viewName, event);
@@ -6126,7 +6172,13 @@ async function copySelectedFeatureText(viewName, event) {
   const lon = Number(item.lon_deg);
   const lat = Number(item.lat_deg);
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false;
-  const text = `${item.label || item.name_zh || item.name_en || ''}　`
+  let name = item.label || item.name_zh || item.name_en || '';
+  if (item.class === 'crater' && /^[A-Z]{1,2}$/.test(name) && item.name_en?.endsWith(' ' + name)) {
+    const language = labelLanguage();
+    name = language === 'en' || !item.name_zh ? item.name_en
+      : language === 'both' ? `${item.name_zh}·${item.name_en}` : item.name_zh;
+  }
+  const text = `${name}　`
     + coordText(lon, lat);
   try {
     await navigator.clipboard.writeText(text);
@@ -9548,6 +9600,45 @@ function setLiveZoom(value) {
   $('live-zoom-value').textContent = Math.round(value * 100) + '%';
 }
 
+// Use a small grid from the full-disk DEM while dragging. The final close-up
+// samples its own (potentially much finer) terrain for every output pixel.
+let magnifierRelief = null;
+function magnifierGrid(camera, bounds) {
+  const sample = state.geometry.dem_sample_km;
+  if (!(sample > 0)) return null;
+  const request = {up: camera.up0, u: camera.u, v: camera.v,
+    ground_box: bounds, sample_km: sample};
+  const key = JSON.stringify(request);
+  if (magnifierRelief && magnifierRelief.key === key && magnifierRelief.source === state.diskImage) {
+    return magnifierRelief.grid;
+  }
+  if (magnifierRelief) clearTimeout(magnifierRelief.timer);
+  const entry = {key, source: state.diskImage, grid: null};
+  magnifierRelief = entry;
+  entry.timer = setTimeout(async () => {
+    try {
+      const grid = await post('/api/magnifier-heights', request);
+      if (entry !== magnifierRelief || entry.source !== state.diskImage) return;
+      if (grid.size > 1 && grid.metres?.length === grid.size ** 2) {
+        entry.grid = grid;
+        drawMagnifier();
+      }
+    } catch (_) { /* Leave the immediate spherical preview available offline. */ }
+  }, 100);
+  return null;
+}
+
+function magnifierHeight(grid, u, v) {
+  const {size, metres} = grid;
+  const x = u * (size - 1), y = v * (size - 1);
+  const i = Math.min(Math.floor(x), size - 2), j = Math.min(Math.floor(y), size - 2);
+  const a = j * size + i, b = a + size;
+  const fx = x - i, fy = y - j;
+  const top = metres[a] * (1 - fx) + metres[a + 1] * fx;
+  const bottom = metres[b] * (1 - fx) + metres[b + 1] * fx;
+  return (top * (1 - fy) + bottom * fy) / 1000;
+}
+
 function drawGroundMagnifier(canvas, info, availW, availH, dpr) {
   if (!state.selection || !state.geometry || !selectionCorrected()) return false;
   const box = selectionGroundBox();
@@ -9582,6 +9673,10 @@ function drawGroundMagnifier(canvas, info, availW, availH, dpr) {
   const geom = diskGeom();
   const basis = cameraBasis(geom);
   const groundStep = Math.max(groundW / outW, groundH / outH) / liveZoom;
+  const grid = useFlat && magnifierGrid(camera, [
+    centreX - groundStep * outW / 2, centreX + groundStep * outW / 2,
+    centreY - groundStep * outH / 2, centreY + groundStep * outH / 2,
+  ]);
   for (let py = 0; py < outH; py += 1) {
     const gy = centreY + (outH / 2 - py - 0.5) * groundStep;
     const v = (gy - centreY) / halfH;
@@ -9591,7 +9686,8 @@ function drawGroundMagnifier(canvas, info, availW, availH, dpr) {
       if (Math.abs(u) > 1 || Math.abs(v) > 1 || (ellipse && u * u + v * v > 1)) continue;
       const index = (py * outW + px) * 4;
       if (useFlat) {
-        const point = projectGroundPoint(camera, gx, gy, geom, basis);
+        const height = grid ? magnifierHeight(grid, (px + 0.5) / outW, (py + 0.5) / outH) : 0;
+        const point = projectGroundPoint(camera, gx, gy, geom, basis, height);
         if (!point) continue;
         const shown = mirrorDiskPoint(point.x, point.y);
         sampleRgba(flat.data, flat.width, flat.height,
@@ -9738,6 +9834,11 @@ async function loadFeatureIndex() {
     const payload = await response.json();
     if (!response.ok || payload.error) throw new Error(payload.error || response.statusText);
     state.features = payload.features || [];
+    state.phaseOutlines = payload.phase_outlines || [];
+    state.phaseRoundOutlines = state.features
+      .filter(f => f.class === 'mare' && /^(Mare|Oceanus) /.test(f.en) && f.km > 0)
+      .map(f => circleFromPole(f.lon, f.lat, (f.km / 2) / LUNAR_REFERENCE_RADIUS_KM * 180 / Math.PI));
+    syncPhaseMaria();
     for (const feature of state.features) {
       feature.label = feature.zh ? `${feature.zh}（${feature.en}）` : feature.en;
       feature.haystack = foldSearch(`${feature.zh} ${feature.en}`);
@@ -9815,7 +9916,8 @@ function selectFeature(feature) {
   const previous = state.selection;
   const radiusFraction = previous ? previous.radiusFraction : 0.08;
   const rotationDeg = previous ? (previous.rotationDeg || 0) : 0;
-  state.selection = { lon: feature.lon, lat: feature.lat, radiusFraction, rotationDeg };
+  const {lon, lat} = feature.label_center || feature;
+  state.selection = { lon, lat, radiusFraction, rotationDeg };
   syncSelectionInputs();
   drawDisk();
   afterSelectionChange();
@@ -9828,9 +9930,9 @@ function selectFeature(feature) {
       ? plan.items.find((entry) => entry.name_en === feature.en) : null;
     if (item) selectOverlay({ kind: 'label', view: 'disk', key: labelKey(item) });
   }
-  const visible = lonLatToPixel(feature.lon, feature.lat) !== null;
-  const lonText = `${Math.abs(feature.lon).toFixed(3)}°${feature.lon >= 0 ? 'E' : 'W'}`;
-  const latText = `${Math.abs(feature.lat).toFixed(3)}°${feature.lat >= 0 ? 'N' : 'S'}`;
+  const visible = lonLatToPixel(lon, lat) !== null;
+  const lonText = `${Math.abs(lon).toFixed(3)}°${lon >= 0 ? 'E' : 'W'}`;
+  const latText = `${Math.abs(lat).toFixed(3)}°${lat >= 0 ? 'N' : 'S'}`;
   setStatus(`选框已移到 ${feature.zh || feature.en}（${feature.en}）` +
     `　${latText} / ${lonText}　直径 ${feature.km} km　` +
     `${CLASS_LABELS[feature.class] || feature.class}` +
@@ -9997,11 +10099,55 @@ function fillPhaseFacts() {
     ? '—' : `${fmt(lib.colongitude_deg, 2)}°`);
 }
 
-/** Paint one phase disc into a context, at whatever size it is given.
- *
- * Split out of the strip so the reader can have the same picture at 600x600:
- * a thumbnail is for the column, and this is the picture the column shows.
- */
+function syncPhaseMaria() {
+  const show = $('phase-maria');
+  const round = $('phase-maria-round');
+  show.disabled = !state.phaseOutlines.length && !state.phaseRoundOutlines.length;
+  round.disabled = !show.checked || !state.phaseRoundOutlines.length || !state.phaseOutlines.length;
+  drawPhaseStrip();
+}
+
+function phaseMariaOutlines() {
+  if (!state.phaseOutlines.length) return state.phaseRoundOutlines;
+  return $('phase-maria-round').checked && state.phaseRoundOutlines.length
+    ? state.phaseRoundOutlines : state.phaseOutlines;
+}
+
+/** Follow libration and break paths at the limb, without mirroring hidden points. */
+function paintPhaseMaria(ctx, geometry, cx, cy, radius, rings) {
+  const g = diskGeomFor(2 * cx, 2 * cy, geometry);
+  const {forward, right, up} = cameraBasis(g);
+  const {k, s} = cameraScale(g);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
+  ctx.clip();
+  ctx.beginPath();
+  for (const ring of rings) {
+    let drawing = false;
+    for (const [lon, lat] of ring) {
+      const n = moonVector(lon, lat);
+      const depth = dot3(n, forward);
+      if (depth >= -k) {
+        drawing = false;
+        continue;
+      }
+      const scale = radius * s / (1 + k * depth);
+      const x = cx + dot3(n, right) * scale;
+      const y = cy - dot3(n, up) * scale;
+      if (drawing) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+      drawing = true;
+    }
+  }
+  ctx.strokeStyle = 'rgba(109, 129, 150, .82)';
+  ctx.lineWidth = Math.max(1, radius * 0.018);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The sidebar and its 600 px export share the same drawing. */
 function paintPhase(ctx, canvas, geometry) {
   const cx = canvas.width / 2, cy = canvas.height / 2;
   const radius = 0.44 * Math.min(canvas.width, canvas.height);
@@ -10024,6 +10170,12 @@ function paintPhase(ctx, canvas, geometry) {
     ctx.fillStyle = '#e4e7ec';
     ctx.fill();
     ctx.restore();
+  }
+  const rings = $('phase-maria').checked && phaseMariaOutlines();
+  if (rings && rings.length
+      && Number.isFinite(geometry.libration_lon_deg) && Number.isFinite(geometry.libration_lat_deg)
+      && Number.isFinite(geometry.angular_diameter_deg)) {
+    paintPhaseMaria(ctx, geometry, cx, cy, radius, rings);
   }
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -11551,6 +11703,13 @@ function skyWindowBox() {
   return { viewportWidth, viewportHeight };
 }
 
+// A folded tool can travel to the bottom of the workbench. Its stored
+// height still describes the expanded content, not the title strip.
+function visibleToolHeight(id, height) {
+  const panel = $(id);
+  return panel?.classList.contains('workspace-tool-folded') ? (panel.offsetHeight || 36) : height;
+}
+
 function applySkyWindow(rect) {
   const box = skyWindowBox();
   // On a phone the viewport is narrower than the desktop minimum: the minimum
@@ -11560,13 +11719,20 @@ function applySkyWindow(rect) {
   const width = skyClamp(rect.width, minWidth, Math.max(minWidth, box.viewportWidth - 16));
   const height = skyClamp(rect.height, minHeight, Math.max(minHeight, box.viewportHeight - 16));
   const left = skyClamp(rect.left, 8, Math.max(8, box.viewportWidth - width - 8));
-  const top = skyClamp(rect.top, 8, Math.max(8, box.viewportHeight - height - 8));
+  const top = skyClamp(rect.top, 8, Math.max(8, box.viewportHeight - visibleToolHeight('sky-window', height) - 8));
   const windowNode = $('sky-window');
   windowNode.style.left = left + 'px';
   windowNode.style.top = top + 'px';
   windowNode.style.width = width + 'px';
   windowNode.style.height = height + 'px';
   state.skyWindow = { left, top, width, height };
+}
+
+// Both charts normally open at 78% height. Keep the first title bar
+// reachable without moving or resizing a window the user already arranged.
+function chartOpeningTop(viewport, height, other) {
+  const top = Math.round((viewport - height) / 2);
+  return other && Math.abs(top - other.top) < 36 ? other.top + 36 : top;
 }
 
 function positionSkyWindow(reset) {
@@ -11580,7 +11746,7 @@ function positionSkyWindow(reset) {
       Math.min(480, maxHeight), maxHeight));
     state.skyWindow = {
       left: Math.round((box.viewportWidth - width) / 2),
-      top: Math.round((box.viewportHeight - height) / 2),
+      top: chartOpeningTop(box.viewportHeight, height, state.curveOpen && state.curveWindow),
       width,
       height,
     };
@@ -11588,12 +11754,39 @@ function positionSkyWindow(reset) {
   applySkyWindow(state.skyWindow);
 }
 
+// The workbench's docked panels, floating panels and independent tools use
+// the same ordering counter. Only a tool's own frame takes pointer events.
+let workspaceLayerOrder = 0;
+const toolNames = ['sky', 'curve', 'experiment', 'birthday', 'naked-eye',
+                   'calculator', 'event-window', 'clair-editor'];
+
+function raiseTool(name) {
+  const backdrop = $(name + '-backdrop');
+  const priority = backdrop.classList.contains('workspace-on-top') ? 100000 : 0;
+  backdrop.style.zIndex = String(priority + ++workspaceLayerOrder);
+}
+
+function showTool(name) {
+  const backdrop = $(name + '-backdrop');
+  const opening = backdrop.hidden;
+  backdrop.hidden = false;
+  raiseTool(name);
+  if (!opening) $(name + '-close').focus();
+  return opening;
+}
+
+function frontTool() {
+  return toolNames.filter(name => !$(name + '-backdrop').hidden)
+    .sort((a, b) => Number($(b + '-backdrop').style.zIndex)
+      - Number($(a + '-backdrop').style.zIndex))[0];
+}
+
 function openSky() {
+  if (!showTool('sky')) return;
   state.skyOpen = true;
   // First open: start from the main page's instant.  Later opens keep whatever
   // the reader last set, because the window's time is its own.
   if (!skyFieldsValue()) skyFieldsFromMain();
-  $('sky-backdrop').hidden = false;
   positionSkyWindow(false);
   $('sky-close').focus();
   refreshSky();
@@ -14066,7 +14259,7 @@ function applyCurveWindow(rect) {
   const width = skyClamp(rect.width, minWidth, Math.max(minWidth, box.viewportWidth - 16));
   const height = skyClamp(rect.height, minHeight, Math.max(minHeight, box.viewportHeight - 16));
   const left = skyClamp(rect.left, 8, Math.max(8, box.viewportWidth - width - 8));
-  const top = skyClamp(rect.top, 8, Math.max(8, box.viewportHeight - height - 8));
+  const top = skyClamp(rect.top, 8, Math.max(8, box.viewportHeight - visibleToolHeight('curve-window', height) - 8));
   const node = $('curve-window');
   node.style.left = left + 'px';
   node.style.top = top + 'px';
@@ -14086,7 +14279,7 @@ function positionCurveWindow(reset) {
       Math.min(620, maxHeight), maxHeight));
     state.curveWindow = {
       left: Math.round((box.viewportWidth - width) / 2),
-      top: Math.round((box.viewportHeight - height) / 2),
+      top: chartOpeningTop(box.viewportHeight, height, state.skyOpen && state.skyWindow),
       width,
       height,
     };
@@ -14095,6 +14288,7 @@ function positionCurveWindow(reset) {
 }
 
 function openCurve() {
+  if (!showTool('curve')) return;
   state.curveOpen = true;
   state.curveHoverKey = null;
   curveAnimationStop();
@@ -14105,7 +14299,6 @@ function openCurve() {
     $('curve-tz').value = $('tz').value || '+0';
   }
   syncCurveControls();
-  $('curve-backdrop').hidden = false;
   positionCurveWindow(false);
   $('curve-close').focus();
   refreshCurve();
@@ -14434,7 +14627,7 @@ function curveResizeStart(event, direction) {
 
 function curveHeadDown(event) {
   const target = event.target || {};
-  if (String(target.tagName || '').toUpperCase() === 'BUTTON') return;
+  if (target.closest?.('button, input, label, a, select')) return;
   if (!state.curveWindow) return;
   event.preventDefault();
   state.curveDrag = {
@@ -15334,7 +15527,7 @@ function filterExperiment() {
 
 /** Auto-calculation for 月面点太阳高度: first open and every field change. */
 function autoRefreshExperiment() {
-  if (!state.experimentOpen || state.experimentTab !== 'sun') return;
+  if (!state.experimentOpen) return;
   if (!state.experimentFilter) {
     const range = experimentFilterRange();
     if (range.error) {
@@ -15348,35 +15541,6 @@ function autoRefreshExperiment() {
 }
 
 /** Switch the window between its tabs. */
-function setExperimentTab(tab) {
-  const tabs = ['sun', 'birthday', 'naked'];
-  const next = tabs.includes(tab) ? tab : 'sun';
-  state.experimentTab = next;
-  state.nakedEyeOpen = next === 'naked';
-  for (const name of tabs) {
-    const button = $('experiment-tab-' + name);
-    if (!button) continue;
-    const on = name === next;
-    button.setAttribute('aria-selected', String(on));
-    button.setAttribute('aria-pressed', String(on));
-    button.classList.toggle('active', on);
-  }
-  for (const name of tabs) {
-    const pane = $('experiment-pane-' + name);
-    if (pane) pane.hidden = name !== next;
-  }
-  if ($('experiment-reset-view')) $('experiment-reset-view').hidden = next !== 'sun';
-  if (window.__MOON_WORKSPACE__) {
-    $('experiment-heading').textContent = $('experiment-tab-' + next).textContent;
-  }
-  if (next === 'birthday') {
-    initBirthdayPane();
-    resizeExperimentForBirthday();
-  }
-  if (next === 'naked') initNakedEyePane();
-  if (next === 'sun') autoRefreshExperiment();
-}
-
 async function applyLabLight() {
   if (state.renderAbort || state.rawMirroring) {
     setStatus('模拟正在渲染，请稍候');
@@ -15631,21 +15795,37 @@ function birthdaySplitMove(event) {
  * previews plus two readable readout columns need a wider layout.  This runs
  * only when the tab is opened, so a size the reader chose later is kept.
  */
-function resizeExperimentForBirthday() {
-  const box = experimentWindowBox();
-  const width = Math.min(1240, box.viewportWidth - 16);
-  const center = height => applyExperimentWindow({
-    left: Math.round((box.viewportWidth - width) / 2),
-    top: Math.round((box.viewportHeight - height) / 2),
-    width, height,
-  });
-  center(Math.min(740, box.viewportHeight - 16));
-  // Measure after tool wrapping and split widths have taken effect. Narrow
-  // windows stack both readouts below the previews and need their own space.
-  if ($('birthday-splitter-left').clientWidth) {
-    const preview = $('birthday-left');
-    center(state.experimentWindow.height + preview.clientWidth - preview.clientHeight);
-  }
+function openBirthday() {
+  if (!showTool('birthday')) return;
+  initBirthdayPane();
+  positionBirthdayWindow();
+  $('birthday-close').focus();
+}
+
+function positionBirthdayWindow() {
+  const id = 'birthday-window';
+  if (!state.eventWindowBoxes[id]) {
+    const {viewportWidth, viewportHeight} = experimentWindowBox();
+    const width = Math.min(1240, viewportWidth - 16);
+    const center = height => {
+      state.eventWindowBoxes[id] = {
+        left: (viewportWidth - width) / 2, top: (viewportHeight - height) / 2,
+        width, height,
+      };
+      applyEventWindowBox(id);
+    };
+    center(Math.min(740, viewportHeight - 16));
+    if ($('birthday-splitter-left').clientWidth) {
+      const preview = $('birthday-left');
+      center(state.eventWindowBoxes[id].height + preview.clientWidth - preview.clientHeight);
+    }
+  } else applyEventWindowBox(id);
+}
+
+function closeBirthday() {
+  state.birthdaySplitDrag = null;
+  $('birthday-backdrop').hidden = true;
+  $('birthday-open').focus();
 }
 
 function initBirthdayPane() {
@@ -15745,7 +15925,7 @@ function applyExperimentWindow(rect) {
   const left = Math.min(Math.max(rect.left, 8),
     Math.max(8, box.viewportWidth - width - 8));
   const top = Math.min(Math.max(rect.top, 8),
-    Math.max(8, box.viewportHeight - height - 8));
+    Math.max(8, box.viewportHeight - visibleToolHeight('experiment-window', height) - 8));
   const node = $('experiment-window');
   if (!node) return;
   node.style.left = left + 'px';
@@ -15788,7 +15968,7 @@ function experimentResizeStart(event, direction) {
 
 function experimentHeadDown(event) {
   const target = event.target || {};
-  if (String(target.tagName || '').toUpperCase() === 'BUTTON') return;
+  if (target.closest?.('button, input, label, a, select')) return;
   if (!state.experimentWindow) return;
   event.preventDefault();
   state.experimentWindowDrag = {
@@ -15826,18 +16006,15 @@ function experimentWindowPointerUp() {
   state.experimentWindowDrag = null;
 }
 
-let experimentTrigger = null;
-
-function openExperiment(tab = state.experimentTab || 'sun', trigger = null) {
-  experimentTrigger = trigger;
+function openExperiment() {
+  if (!showTool('experiment')) return;
   state.experimentOpen = true;
   if (!$('experiment-start').value || !$('experiment-end').value) {
     experimentSetFromMain();
   }
   syncExperimentMarkOptions();
-  $('experiment-backdrop').hidden = false;
   positionExperimentWindow(false);
-  setExperimentTab(tab);
+  autoRefreshExperiment();
   if ($('experiment-empty')) {
     $('experiment-empty').hidden = false;
     if (!$('experiment-empty').textContent.trim()) {
@@ -15851,16 +16028,9 @@ function openExperiment(tab = state.experimentTab || 'sun', trigger = null) {
 function closeExperiment() {
   state.experimentOpen = false;
   state.experimentSeq += 1;
-  state.nakedEyeOpen = false;
-  state.nakedEyeInfoSeq += 1;
-  if (state.nakedEyeInfoTimer) {
-    clearTimeout(state.nakedEyeInfoTimer);
-    state.nakedEyeInfoTimer = null;
-  }
   state.experimentWindowDrag = null;
   $('experiment-backdrop').hidden = true;
-  (experimentTrigger || $('experiment-open')).focus();
-  experimentTrigger = null;
+  $('sun-open').focus();
 }
 
 
@@ -15979,7 +16149,8 @@ function initCalculatorFields() {
 }
 
 function setCalculatorOpen(open) {
-  $('calculator-backdrop').hidden = !open;
+  if (open && !showTool('calculator')) return;
+  if (!open) $('calculator-backdrop').hidden = true;
   $('calculator-open').setAttribute('aria-expanded', String(open));
   if (open) {
     if (state.eventWindowBoxes['calculator-window']) applyEventWindowBox('calculator-window');
@@ -16282,560 +16453,297 @@ async function calculateCalculatorQuery() {
   }
 }
 
-/* ── 裸眼3D：同一时刻、两个地球站点的并排月面近景 ───────────────────── */
+/* ── 裸眼3D：共用地形与侧光，仅沿同一行产生视差 ──────────────────── */
 
-const NAKED_EYE_GAP_PX = 5;
-
-const NAKED_EYE_EARTH_RADIUS_KM = 6371.0;
-
-/** The two virtual stations for the chosen baseline.
- *
- *  The total separation is N Earth radii.  Each station sits (N/2 − 1) Earth
- *  radii above the surface on the chosen axis, so N = 2 is the surface and
- *  N = 4 puts each station one Earth radius up.  The north/south axis is the
- *  default because it stays nearly perpendicular to the Moon's direction and
- *  therefore shows the parallax; the equator is the historical 0°/180° pair.
- */
-function nakedEyeSites() {
-  const baseline = Number($('naked-eye-baseline').value);
-  if (!Number.isFinite(baseline) || baseline < 2 || baseline > 20) {
-    return null;
-  }
-  const total = baseline;
-  const height = (total / 2 - 1) * NAKED_EYE_EARTH_RADIUS_KM;
-  const direction = $('naked-eye-direction').value;
-  if (direction === 'equator') {
-    return [
-      { name: '0°', lon: 0, lat: 0, height_km: height },
-      { name: '180°', lon: 180, lat: 0, height_km: height },
-    ];
-  }
-  // 89.9° rather than exactly 90°: SPICE's local azimuth frame is
-  // degenerate at the geographic pole, and 0.1° changes the baseline by
-  // less than a pixel.
-  return [
-    { name: '北极', lon: 0, lat: 89.9, height_km: height },
-    { name: '南极', lon: 0, lat: -89.9, height_km: height },
-  ];
-}
-
-/** The base instant and the second instant (base + Δ hours). */
-function nakedEyeTimePair() {
-  const first = localToUtc($('naked-eye-time').value);
-  const rawDelta = String($('naked-eye-time-delta').value).trim();
-  const delta = Number(rawDelta);
-  if (!first || !rawDelta || !Number.isFinite(delta)
-      || delta < -720 || delta > 720) {
-    return null;
-  }
-  // localToUtc returns a naked UTC stamp; without the Z, Date.parse would
-  // read it in the machine's local zone and the one-hour gap would drift.
-  const stamp = Date.parse(first + 'Z');
-  if (!Number.isFinite(stamp)) return null;
-  const second = new Date(stamp + delta * 3600 * 1000)
-    .toISOString().slice(0, 19);
-  return { first, second, delta };
-}
-
-/** 同步主界面时间: one instant for both stations. */
-function nakedEyeSetFromMain() {
-  const value = $('when').value;
-  if (!value) {
-    setNakedEyeStatus('主界面时间还是空的');
-    return;
-  }
-  $('naked-eye-time').value = value.slice(0, 16);
-  refreshNakedEyeInfo();
-}
-
-function setNakedEyeStatus(text) {
-  const node = $('naked-eye-status');
-  if (node) node.textContent = text || '—';
-}
-
-function nakedEyeInfoText(item, site) {
-  if (!item) return '—';
-  const stamp = Date.parse(item.when_utc);
-  if (!Number.isFinite(stamp)) return '—';
-  const offset = Number($('tz').value) || 0;
-  const local = new Date(stamp + offset * 3600 * 1000).toISOString()
-    .slice(0, 16).replace('T', ' ');
-  const place = `${site.name || ''} ${Number(site.lon).toFixed(2)}°, `
-    + `${Number(site.lat).toFixed(2)}°`;
-  const height = Number(site.height_km);
-  const lift = Number.isFinite(height) && height > 0
-    ? ` · 高 ${(height / NAKED_EYE_EARTH_RADIUS_KM).toFixed(2)} R_E`
-    : ' · 地表';
-  const age = Number(item.age_days);
-  const angle = Number(item.phase_angle_deg);
-  const lon = Number(item.libration_lon_deg);
-  const lat = Number(item.libration_lat_deg);
-  return `${place}${lift} · ${local}`
-    + ` · 月龄 ${Number.isFinite(age) ? age.toFixed(2) : '—'} d`
-    + ` · 相位角 ${Number.isFinite(angle) ? angle.toFixed(2) : '—'}°`
-    + ` · 天平动 ${Number.isFinite(lon) ? lon.toFixed(2) : '—'}° / `
-    + `${Number.isFinite(lat) ? lat.toFixed(2) : '—'}°`;
-}
-
-function scheduleNakedEyeInfo() {
-  if (state.nakedEyeInfoTimer) clearTimeout(state.nakedEyeInfoTimer);
-  state.nakedEyeInfoTimer = setTimeout(() => {
-    state.nakedEyeInfoTimer = null;
-    refreshNakedEyeInfo();
-  }, 300);
-}
-
-async function refreshNakedEyeInfo() {
-  const pair = nakedEyeTimePair();
-  const sites = nakedEyeSites();
-  const seq = ++state.nakedEyeInfoSeq;
-  if (!pair || !sites) {
-    state.nakedEyeInfo = null;
-    for (const id of ['naked-eye-info-1', 'naked-eye-info-2']) {
-      const node = $(id);
-      if (node) node.textContent = '—';
-    }
-    const delta = $('naked-eye-delta');
-    if (delta) delta.textContent = '—';
-    return null;
-  }
-  const base = whenPayload();
-  const times = [pair.first, pair.second];
-  try {
-    const payloads = await Promise.all(sites.map((site, index) => post(
-      '/api/moon-info',
-      {
-        when: {
-          ...base,
-          at: times[index],
-          // The two frames are two Earth stations, not the main page's
-          // optional far-side viewpoint.
-          viewpoint: 'earth',
-          observer: {
-            lat: site.lat,
-            lon: site.lon,
-            height_km: site.height_km,
-            name: site.name,
-          },
-        },
-        times: [times[index]],
-      },
-    )));
-    if (seq !== state.nakedEyeInfoSeq) return null;
-    const items = payloads.map((payload) => (payload.items || [])[0] || null);
-    state.nakedEyeInfo = { pair, sites, items };
-    for (const [index, id] of [[0, 'naked-eye-info-1'],
-                               [1, 'naked-eye-info-2']]) {
-      const node = $(id);
-      if (node) node.textContent = nakedEyeInfoText(items[index], sites[index]);
-    }
-    updateNakedEyeDelta(state.nakedEyeInfo);
-    return state.nakedEyeInfo;
-  } catch (error) {
-    if (seq !== state.nakedEyeInfoSeq) return null;
-    state.nakedEyeInfo = null;
-    for (const id of ['naked-eye-info-1', 'naked-eye-info-2']) {
-      const node = $(id);
-      if (node) node.textContent = '—';
-    }
-    const delta = $('naked-eye-delta');
-    if (delta) delta.textContent = '—';
-    setNakedEyeStatus('信息读取失败：' + String(error.message || error));
-    return null;
-  }
-}
-
-function updateNakedEyeDelta(info) {
-  const node = $('naked-eye-delta');
-  if (!node) return;
-  const items = (info && info.items) || [];
-  if (items.length < 2 || !items[0] || !items[1]) {
-    node.textContent = '—';
-    return;
-  }
-  const dlon = Number(items[1].libration_lon_deg)
-    - Number(items[0].libration_lon_deg);
-  const dlat = Number(items[1].libration_lat_deg)
-    - Number(items[0].libration_lat_deg);
-  const first = Date.parse(items[0].when_utc);
-  const second = Date.parse(items[1].when_utc);
-  const hours = (second - first) / 3600000;
-  const signed = (value, digits) => `${value >= 0 ? '+' : ''}`
-    + `${value.toFixed(digits)}`;
-  node.textContent = `天平动差 Δ经 ${signed(dlon, 2)}°`
-    + ` · Δ纬 ${signed(dlat, 2)}°`
-    + ` · 时间差 ${signed(hours, 2)} h`;
-}
-
-/** The physical scale the two frames are asked for. */
-function nakedEyeKmPerPx() {
-  const select = $('naked-eye-kmpx-preset');
-  if (!select) return null;
-  let value = null;
-  if (select.value === 'disk') value = diskKmPerPixel(previewPixels());
-  else if (select.value === 'custom') value = num('naked-eye-kmpx');
-  else value = Number(select.value);
-  if (!Number.isFinite(value) || !(value > 0)) return null;
-  const floor = Number(LIMITS.terrain_km_per_px) || 0;
-  return Math.max(value, floor);
-}
-
-function syncNakedEyeKmPx() {
-  const select = $('naked-eye-kmpx-preset');
-  const input = $('naked-eye-kmpx');
-  if (!select || !input) return;
-  if (select.value === 'custom') {
-    input.hidden = false;
-    if (!(Number(input.value) > 0)) {
-      input.value = (diskKmPerPixel(previewPixels()) || 0.25).toFixed(3);
-    }
-    return;
-  }
-  input.hidden = true;
-  if (select.value === 'disk') {
-    const km = diskKmPerPixel(previewPixels());
-    if (km) input.value = km.toFixed(4);
-  } else {
-    input.value = select.value;
-  }
-}
-
-function buildNakedEyeResolutionOptions() {
-  const source = $('out-kmpx-preset');
-  const target = $('naked-eye-kmpx-preset');
-  if (!source || !target) return;
-  if (!target.options.length) {
-    for (const option of source.options) {
-      const clone = document.createElement('option');
-      clone.value = option.value;
-      clone.textContent = option.textContent;
-      clone.disabled = !!option.disabled;
-      target.appendChild(clone);
-    }
-    target.value = 'disk';
-  }
-  const floor = Number(LIMITS.terrain_km_per_px) || 0;
-  for (const option of target.options) {
-    const value = Number(option.value);
-    if (floor > 0 && Number.isFinite(value) && value > 0) {
-      option.disabled = value < floor;
-    }
-  }
-  syncNakedEyeKmPx();
-}
-
-function syncNakedEyeSources() {
-  const select = $('naked-eye-source');
-  if (!select) return;
-  const payload = LIMITS.data_sources || {};
-  const sources = payload.sources || [];
-  const previous = select.value;
-  select.innerHTML = '';
-  if (!sources.length) {
-    const option = document.createElement('option');
-    option.value = '';
-    option.textContent = '—';
-    option.disabled = true;
-    select.appendChild(option);
-    select.disabled = true;
-    return;
-  }
-  select.disabled = false;
-  for (const source of sources) {
-    const option = document.createElement('option');
-    option.value = source.id;
-    option.textContent = `${source.name} · ${dataSourceText(source)}`;
-    option.title = source.note
-      ? `${source.id}\n${source.note}` : String(source.id);
-    select.appendChild(option);
-  }
-  const wanted = payload.selected
-    || (sources[0] && sources[0].id) || '';
-  const keep = [...select.options].some((option) => option.value === previous);
-  select.value = keep ? previous : wanted;
-}
-
-async function nakedEyeSourceChanged() {
-  const select = $('naked-eye-source');
-  if (!select) return;
-  const value = select.value;
-  if (!value) return;
-  if (value.startsWith('online:') || value.startsWith('region:')) {
-    syncNakedEyeSources();
-    return;
-  }
-  await chooseDataSource(value);
-  syncNakedEyeSources();
-}
-
-/** The frame size one panel needs at the chosen physical scale. */
-function nakedEyePixels() {
-  const span = selectionSpanArcsec();
-  const kmpx = nakedEyeKmPerPx();
-  const distance = Number(state.geometry && state.geometry.distance_km);
-  const aspect = selectionAspect();
-  if (!span || !kmpx || !(distance > 0)) return null;
-  const shortKm = span * distance / 206264.806;
-  // Two panels are composed side by side, so a 10 000 px panel would make a
-  // 20 005 px canvas.  4096 per panel keeps the pair inside one canvas the
-  // browser can actually allocate; the save row can still write a larger file
-  // by scaling the composed picture.
-  const cap = Math.min(Number(LIMITS.output_px) || 10000, 4096);
-  const longFactor = Math.max(aspect, 1 / aspect);
-  let short = Math.max(64, Math.round(shortKm / kmpx));
-  let long = Math.max(64, Math.round(short * longFactor));
-  let clamped = false;
-  if (long > cap) {
-    long = cap;
-    short = Math.max(64, Math.round(cap / longFactor));
-    clamped = true;
-  }
-  if (short > cap) {
-    short = cap;
-    long = Math.max(64, Math.round(cap * longFactor));
-    clamped = true;
+function nakedEyePayload() {
+  const s = state.selection;
+  if (!s) return { lon: -20.08, lat: 9.62, width_km: 160, height_km: 160, rotation_deg: 0 };
+  const ground = selectionGroundBox();
+  const aspect = shapeAspect();
+  const short = 2 * s.radiusFraction * LUNAR_REFERENCE_RADIUS_KM;
+  let rotation = s.rotationDeg || 0;
+  if (ground) {
+    // Resolve the selection's tangent axes in the local east/north basis.
+    const lon = s.lon * Math.PI / 180;
+    const east = [-Math.sin(lon), Math.cos(lon), 0];
+    const {u, up0} = ground.camera;
+    rotation = Math.atan2(dot3(u, cross3(up0, east)), dot3(u, east)) * 180 / Math.PI;
   }
   return {
-    width: aspect >= 1 ? short : long,
-    height: aspect >= 1 ? long : short,
-    short, long, kmpx, clamped,
+    lon: s.lon, lat: s.lat, rotation_deg: rotation,
+    width_km: ground ? ground.x1 - ground.x0 : short / Math.min(1, aspect),
+    height_km: ground ? ground.y1 - ground.y0 : short * Math.max(1, aspect),
   };
 }
 
-function nakedEyePayload(timeUtc, site, width, height,
-                        distanceRef, distanceTime) {
-  const selection = selectionPayload();
-  if (!selection) return null;
-  const radius = selectionArcsec();
-  const ratio = Number.isFinite(distanceTime) && distanceTime > 0
-    ? distanceRef / distanceTime : 1;
-  const fov = radius ? radius * ratio : selection.fov_radius_arcsec;
-  const light = lightPayload();
-  const output = {
-    width, height, samples: 1, arcsec_per_pixel: null,
-    photometric_model: $('photometric-model').value,
-    sun_samples: Number($('sun-samples').value) || 1,
-  };
-  const steps = shadowStepsPayload();
-  if (steps !== null) output.shadow_steps = steps;
-  return {
-    when: {
-      ...whenPayload(),
-      at: timeUtc,
-      viewpoint: 'earth',
-      observer: {
-        lat: site.lat,
-        lon: site.lon,
-        height_km: site.height_km,
-        name: site.name,
-      },
-    },
-    component: 'image',
-    telescope: trainPayload().telescope,
-    camera: trainPayload().camera,
-    atmosphere: atmospherePayload(),
-    processing: processingPayload(),
-    ...light,
-    earthshine: { ...light.earthshine, on: false },
-    ...computePayload(),
-    output,
-    // Keep the Moon's apparent size and the ground patch the same in both
-    // frames even though the two stations are at different distances.
-    selection: { ...selection, fov_radius_arcsec: fov },
-    raw_only: true,
-  };
+function paintRange(input) {
+  const min = Number(input.min || 0), max = Number(input.max || 100);
+  const fraction = min === max ? 0 : (Number(input.value) - min) / (max - min);
+  input.style.setProperty('--ui-range', (100 * fraction).toFixed(2) + '%');
 }
 
-/** The two panel rectangles and the fixed 5 px seam between them.
- *
- *  Kept as a pure layout so the seam can be checked without a canvas: an odd
- *  total width divides evenly, an even one leaves the second panel a pixel
- *  narrower, and in both cases the black gap is exactly five pixels.
- */
-function nakedEyePanelLayout(width) {
-  const w = Math.max(6, Math.round(width));
-  const panel = Math.max(1, Math.floor((w - NAKED_EYE_GAP_PX) / 2));
-  const secondX = panel + NAKED_EYE_GAP_PX;
-  return {
-    width: w,
-    panel,
-    secondX,
-    secondWidth: Math.max(1, w - secondX),
-    gap: NAKED_EYE_GAP_PX,
-  };
-}
-
-/** Compose the two panels at a requested pixel size, 5 px black between them. */
-function nakedEyeCompose(width, height) {
-  const data = state.nakedEyeImages;
-  if (!data) return null;
-  const layout = nakedEyePanelLayout(width);
-  const w = layout.width;
-  const h = Math.max(1, Math.round(height));
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, w, h);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(data.first, 0, 0, layout.panel, h);
-  ctx.drawImage(data.second, layout.secondX, 0, layout.secondWidth, h);
-  return canvas;
+function sizeNakedEye() {
+  if (!state.nakedEyeOpen) return;
+  const stage = $('naked-eye-stage');
+  if (!stage.clientWidth || !stage.clientHeight) return;
+  const info = state.nakedEyeImages?.info;
+  const aspect = info ? info.width / info.height : Infinity;
+  // Reserve the gutter, stage padding and the two fusion dots.
+  const max = Math.max(1, Math.floor(Math.min(660, (stage.clientWidth - 20) / 2,
+    info ? (stage.clientHeight - 28) * aspect : 660)));
+  const slider = $('naked-eye-width');
+  slider.min = Math.min(100, max);
+  slider.max = max;
+  const preferred = state.nakedEyeWidths[state.nakedEyeMode]
+    || (state.nakedEyeMode === 'parallel' ? 200 : 400);
+  const panel = Math.min(preferred, max);
+  slider.value = panel;
+  slider.disabled = max <= 100;
+  paintRange(slider);
+  $('naked-eye-size').textContent = panel + ' px';
+  $('naked-eye-pair').style.width = (panel * 2 + 8) + 'px';
 }
 
 function paintNakedEye() {
   const data = state.nakedEyeImages;
-  const canvas = $('naked-eye-canvas');
-  if (!data || !canvas) return;
-  const composed = nakedEyeCompose(data.width * 2 + NAKED_EYE_GAP_PX,
-    data.height);
-  if (!composed) return;
-  canvas.width = composed.width;
-  canvas.height = composed.height;
-  canvas.getContext('2d').drawImage(composed, 0, 0);
-  canvas.hidden = false;
-  if ($('naked-eye-empty')) $('naked-eye-empty').hidden = true;
-  if ($('naked-eye-save')) $('naked-eye-save').disabled = false;
+  const parallel = state.nakedEyeMode === 'parallel';
+  $('naked-eye-parallel').setAttribute('aria-pressed', String(parallel));
+  $('naked-eye-cross').setAttribute('aria-pressed', String(!parallel));
+  if (!data) return sizeNakedEye();
+  const {width, height} = data.info;
+  const eyes = parallel ? data.eyes : [...data.eyes].reverse();
+  ['first', 'second'].forEach((id, i) => {
+    const canvas = $('naked-eye-' + id);
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(eyes[i], 0, 0, width, height);
+  });
+  $('naked-eye-empty').hidden = true;
+  $('naked-eye-pair').hidden = false;
+  $('naked-eye-save').disabled = data.stale;
+  sizeNakedEye();
+}
+
+function cancelNakedEye() {
+  state.nakedEyeAbort?.abort();
+  state.nakedEyeAbort = null;
+  $('naked-eye-generate').disabled = false;
+  $('naked-eye-pair').hidden = !state.nakedEyeImages;
+}
+
+function syncNakedEyeResolution() {
+  copyPresetOptions('out-kmpx-preset', 'naked-eye-kmpx-preset', true);
+  const select = $('naked-eye-kmpx-preset');
+  const chosen = [...select.options].find(option => option.value === select.value);
+  if (!chosen || chosen.disabled) select.value = 'native';
+  const custom = select.value === 'custom';
+  const input = $('naked-eye-kmpx');
+  input.hidden = $('naked-eye-unit').hidden = !custom;
+  input.min = String(LIMITS.terrain_km_per_px || 0);
+  if (custom && !input.value) input.value = String(Math.max(0.25, Number(input.min)));
+}
+
+// Changing settings only invalidates the old pair. The generate button is
+// the sole entry point for a render, including on first open and reopen.
+function invalidateNakedEye() {
+  if (!state.nakedEyeOpen) return;
+  cancelNakedEye();
+  const previous = state.nakedEyeImages;
+  $('naked-eye-save').disabled = true;
+  $('naked-eye-empty').textContent = '—';
+  $('naked-eye-empty').hidden = !!previous;
+  if (previous) {
+    previous.stale = true;
+    $('naked-eye-status').textContent = '待生成 · 上次结果 · ' + previous.caption;
+    return;
+  }
+  $('naked-eye-status').textContent = state.selection ? '当前选区' : '哥白尼 · 示例';
+  $('naked-eye-status').title = '';
 }
 
 async function generateNakedEye() {
-  if (state.nakedEyeBusy) return;
-  if (!state.selection) {
-    setNakedEyeStatus('先在主界面选择一块区域');
-    return;
-  }
-  const pixels = nakedEyePixels();
-  if (!pixels) {
-    setNakedEyeStatus('物理分辨率无效');
-    return;
-  }
-  const pair = nakedEyeTimePair();
-  const sites = nakedEyeSites();
-  if (!pair || !sites) {
-    setNakedEyeStatus('时间、时间差或基线无效');
-    return;
-  }
-  const info = await refreshNakedEyeInfo();
-  if (!info || info.items.length < 2 || info.items.some((item) => !item)) {
-    setNakedEyeStatus('先填好时间与基线');
-    return;
-  }
-  const seq = ++state.nakedEyeSeq;
-  state.nakedEyeBusy = true;
-  const button = $('naked-eye-generate');
-  if (button) {
-    button.disabled = true;
-    button.textContent = '生成中…';
-  }
+  if (!state.nakedEyeOpen || state.nakedEyeAbort) return;
+  invalidateNakedEye();
+  $('naked-eye-generate').disabled = true;
+  const progress = $(state.nakedEyeImages ? 'naked-eye-status' : 'naked-eye-empty');
+  progress.textContent = '生成中…';
+  const controller = new AbortController();
+  const {signal} = controller;
+  state.nakedEyeAbort = controller;
   try {
-    const dataUrls = [];
-    for (let index = 0; index < 2; index += 1) {
-      if (seq !== state.nakedEyeSeq) return;
-      setNakedEyeStatus(`正在生成 ${index + 1}/2…`);
-      const time = index === 0 ? pair.first : pair.second;
-      const payload = nakedEyePayload(
-        time, sites[index], pixels.width, pixels.height,
-        Number(state.geometry.distance_km),
-        Number(info.items[index].distance_km),
-      );
-      if (!payload) throw new Error('选框不完整');
-      const response = await post('/api/region', payload);
-      dataUrls.push(response.image_raw || response.image);
-    }
-    setNakedEyeStatus('正在拼接…');
-    const loaded = await Promise.all(dataUrls.map(url => loadImage(url)));
-    if (seq !== state.nakedEyeSeq) return;
-    state.nakedEyeImages = {
-      first: loaded[0],
-      second: loaded[1],
-      width: pixels.width,
-      height: pixels.height,
-      time1: $('naked-eye-time').value,
-      time2: new Date(Date.parse(pair.second + 'Z')
-        + (Number($('tz').value) || 0) * 3600 * 1000)
-        .toISOString().slice(0, 16).replace('T', ' '),
-      delta: pair.delta,
-      sites,
-    };
-    paintNakedEye();
-    setNakedEyeStatus(`已生成 ${pixels.width}×${pixels.height} px × 2`
-      + (pixels.clamped ? '（单幅上限 4096 px）' : ''));
-  } catch (error) {
-    if (seq === state.nakedEyeSeq) {
-      setNakedEyeStatus('生成失败：' + String(error.message || error));
-    }
-  } finally {
-    if (seq === state.nakedEyeSeq) {
-      state.nakedEyeBusy = false;
-      if (button) {
-        button.disabled = false;
-        button.textContent = '生成图片';
+    const payload = nakedEyePayload();
+    if (!state.nakedEyeAngleAuto) payload.stereo_angle_deg = num('naked-eye-angle');
+    payload.height_scale = num('naked-eye-relief');
+    payload.view_rotation_deg = num('naked-eye-rotation');
+    payload.view_elevation_deg = num('naked-eye-elevation');
+    if (!(payload.view_rotation_deg !== null && payload.view_rotation_deg >= 0 && payload.view_rotation_deg <= 360))
+      throw new Error('旋转角度范围为 0–360°');
+    if (!(payload.view_elevation_deg >= 15 && payload.view_elevation_deg <= 90))
+      throw new Error('视角高度范围为 15–90°');
+    const preset = $('naked-eye-kmpx-preset').value;
+    if (preset !== 'native') {
+      const km = preset === 'disk' ? diskKmPerPixel()
+        : preset === 'custom' ? num('naked-eye-kmpx') : Number(preset);
+      if (!(km > 0 && Number.isFinite(km))) throw new Error('物理分辨率须为正数');
+      if (preset === 'custom' && km < Number(LIMITS.terrain_km_per_px)) {
+        throw new Error('最细 ' + Number(LIMITS.terrain_km_per_px).toFixed(4) + ' km/px');
       }
+      payload.km_per_px = km;
+    }
+    if ($('naked-eye-sync').getAttribute('aria-pressed') === 'true') {
+      payload.when_utc = localToUtc($('when').value);
+      if (!payload.when_utc) throw new Error('请选择有效时间');
+    }
+    const {left, right, info} = await post('/api/stereo', payload, signal);
+    const eyes = await Promise.all([loadImage(left, signal), loadImage(right, signal)]);
+    if (signal.aborted) return;
+    if (info.angle_auto) setNakedEyeAngle(info.angle_deg, true);
+    const status = $('naked-eye-status');
+    const km = value => Number(value.toFixed(value < 10 ? 2 : 1));
+    status.textContent = state.selection ? '当前选区' : '哥白尼 · 示例';
+    status.textContent += ' · ' + km(info.width_km) + ' × ' + km(info.height_km)
+      + ' km · 单眼 ' + info.width + ' × ' + info.height + ' px · '
+      + Number(info.km_per_px.toFixed(4)) + ' km/px';
+    status.textContent += (info.angle_auto ? ' · 自动视角差 ' : ' · 视角差 ') + Number(info.angle_deg.toFixed(2)) + '° · 高程 ' + info.height_scale + '×';
+    if (payload.when_utc) status.textContent += ' · 太阳高度 ' + info.light_deg.toFixed(1) + '°';
+    state.nakedEyeImages = {eyes, info, payload, stale: false, caption: status.textContent};
+    status.title = info.source + ' · 旋转 ' + payload.view_rotation_deg + '° · 视角高度 ' + payload.view_elevation_deg + '°'
+      + (payload.when_utc ? ' · 太阳高度 ' : ' · 光照高度 ') + info.light_deg.toFixed(1)
+      + '° · ' + (info.angle_auto ? '自动视角差 ' : '视角差 ') + Number(info.angle_deg.toFixed(2))
+      + '° · 高程夸张 ' + info.height_scale + '× · 原图水平视差 P95 '
+      + info.disparity_px.toFixed(2) + ' px。' + (payload.when_utc
+        ? '按 ' + payload.when_utc.replace('T', ' ') + ' UTC 计算直射光和地形阴影，夜面保留微弱补光。'
+        : '光照按地形自动设置，与观测时间无关。');
+    paintNakedEye();
+  } catch (error) {
+    if (!signal.aborted) progress.textContent = error.message || '立体图生成失败';
+  } finally {
+    if (state.nakedEyeAbort === controller) {
+      state.nakedEyeAbort = null;
+      $('naked-eye-generate').disabled = false;
     }
   }
+}
+
+function nakedEyeCompose() {
+  const {width, height} = state.nakedEyeImages.info;
+  const gap = Math.round(width * 8 / Number($('naked-eye-width').value));
+  const canvas = document.createElement('canvas');
+  canvas.width = 2 * width + gap;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#000';
+  context.fillRect(0, 0, canvas.width, height);
+  context.drawImage($('naked-eye-first'), 0, 0);
+  context.drawImage($('naked-eye-second'), width + gap, 0);
+  return canvas;
 }
 
 function saveNakedEye() {
-  const data = state.nakedEyeImages;
-  if (!data) {
-    setNakedEyeStatus('还没有图片');
-    return;
-  }
-  const reference = $('naked-eye-save-ref').value === 'short' ? 'short' : 'long';
-  const wanted = clampPx(Number($('naked-eye-save-px').value) || 2400,
-    320, 10000);
-  $('naked-eye-save-px').value = String(wanted);
-  const aspect = (data.width * 2 + NAKED_EYE_GAP_PX) / Math.max(1, data.height);
-  let width;
-  let height;
-  if (reference === 'long') {
-    if (aspect >= 1) { width = wanted; height = Math.round(wanted / aspect); }
-    else { height = wanted; width = Math.round(wanted * aspect); }
-  } else if (aspect >= 1) {
-    height = wanted; width = Math.round(wanted * aspect);
-  } else {
-    width = wanted; height = Math.round(wanted / aspect);
-  }
-  height = Math.max(1, height);
-  width = Math.max(6, width);
-  const canvas = nakedEyeCompose(width, height);
-  if (!canvas) return;
-  const stamp = (text) => String(text || '').replace(/[:. ]/g, '-');
-  const places = (data.sites || []).map((site) => {
-    const lat = Number(site.lat);
-    return `${Number(site.lon).toFixed(0)}E-`
-      + `${Math.abs(lat).toFixed(0)}${lat >= 0 ? 'N' : 'S'}`;
-  }).join('-');
-  const name = `moon-naked-eye-${stamp(data.time1)}-${stamp(data.time2)}-${places}.png`;
-  const blob = canvasBlob(canvas, { type: 'image/png' });
+  if (!state.nakedEyeImages) return;
+  const {lon, lat, when_utc} = state.nakedEyeImages.payload;
+  const stamp = when_utc ? '-' + when_utc.replace(/:/g, '') + 'Z' : '';
+  const blob = canvasBlob(nakedEyeCompose(), {type: 'image/png'});
   if (!blob) return;
-  downloadUrl(URL.createObjectURL(blob), name);
-  setNakedEyeStatus(`已保存 ${width}×${height} px · ${name}`);
+  const url = URL.createObjectURL(blob);
+  downloadUrl(url, 'moon-stereo-' + state.nakedEyeMode + '-' + lon.toFixed(3)
+    + '_' + lat.toFixed(3) + stamp + '.png');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-function initNakedEyePane() {
-  buildNakedEyeResolutionOptions();
-  syncNakedEyeSources();
-  if (state.nakedEyeImages) paintNakedEye();
-  else {
-    if ($('naked-eye-empty')) $('naked-eye-empty').hidden = false;
-    if ($('naked-eye-canvas')) $('naked-eye-canvas').hidden = true;
-    if ($('naked-eye-save')) $('naked-eye-save').disabled = true;
-  }
-  if (!$('naked-eye-time').value) nakedEyeSetFromMain();
-  else refreshNakedEyeInfo();
+// Keep the automatic mode independent of the thumb position. A native step
+// of 1 would round a computed angle such as 0.37° to zero.
+function setNakedEyeAngle(degrees, automatic) {
+  const field = $('naked-eye-angle');
+  const output = $('naked-eye-angle-out');
+  const angle = Number((degrees ?? 0).toFixed(2));
+  state.nakedEyeAngleAuto = automatic;
+  field.step = Number.isInteger(angle) ? '1' : 'any';
+  field.value = String(angle);
+  field.dataset.anchor = field.value;
+  const label = degrees == null ? '自动' : field.value + '°';
+  output.dataset.auto = String(automatic);
+  output.dataset.label = label;
+  if (document.activeElement !== output) output.value = label;
+  field.setAttribute('aria-valuetext', automatic && degrees != null ? '自动 ' + label : label);
+  paintRange(field);
+}
+
+function wireNakedEyeAngle() {
+  const field = $('naked-eye-angle');
+  const output = $('naked-eye-angle-out');
+  const change = degrees => {
+    setNakedEyeAngle(degrees, degrees == null);
+    invalidateNakedEye();
+  };
+  const clamp = value => Math.max(0, Math.min(Number(field.max), value));
+  setNakedEyeAngle(null, true);
+  field.addEventListener('input', () => {
+    const raw = Number(field.value);
+    const start = Number(field.dataset.anchor);
+    // Preserve the fractional part across whole-degree steps, with both
+    // ends of the range reachable even for a fractional starting value.
+    const next = raw === 0 || raw === Number(field.max) ? raw : clamp(start + Math.round(raw - start));
+    if (next.toFixed(2) === start.toFixed(2)) {
+      field.value = String(start);
+      paintRange(field);
+      return;
+    }
+    change(next);
+  });
+  field.addEventListener('keydown', event => {
+    const direction = {ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1}[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    change(clamp(Number(field.value) + direction));
+  });
+  field.addEventListener('dblclick', () => change(null));
+  let original;
+  output.addEventListener('focus', () => {
+    original = output.value === '自动' ? '' : field.value;
+    output.value = original;
+    output.select();
+  });
+  output.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' && event.key !== 'Enter') return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (event.key === 'Escape') output.value = original;
+    output.blur();
+  });
+  output.addEventListener('blur', () => {
+    const value = output.value.trim().replace(/°$/, '');
+    if (value !== original && (!value || (Number(value) >= 0 && Number(value) <= Number(field.max)))) {
+      change(value ? Number(value) : null);
+    } else {
+      output.value = output.dataset.label;
+    }
+  });
 }
 
 function openNakedEye() {
+  if (!showTool('naked-eye')) return;
   state.nakedEyeOpen = true;
-  state.experimentTab = 'naked';
-  openExperiment();
+  positionNakedEyeWindow();
+  syncNakedEyeResolution();
+  if (!state.nakedEyeImages) invalidateNakedEye();
+  sizeNakedEye();
+  $('naked-eye-close').focus();
+}
+
+function positionNakedEyeWindow() {
+  const {viewportWidth, viewportHeight} = experimentWindowBox();
+  state.eventWindowBoxes['naked-eye-window'] ??= {
+    width: 660, height: 480, left: (viewportWidth - 660) / 2, top: (viewportHeight - 480) / 2,
+  };
+  applyEventWindowBox('naked-eye-window');
 }
 
 function closeNakedEye() {
-  closeExperiment();
+  if (state.nakedEyeAbort) invalidateNakedEye();
+  state.nakedEyeOpen = false;
+  $('naked-eye-backdrop').hidden = true;
+  $('experiment-open').focus();
 }
 
 /** The pointer position in the experiment canvas' CSS pixels. */
@@ -17060,7 +16968,7 @@ function skyResizeStart(event, direction) {
 
 function skyHeadDown(event) {
   const target = event.target || {};
-  if (String(target.tagName || '').toUpperCase() === 'BUTTON') return;
+  if (target.closest?.('button, input, label, a, select')) return;
   if (!state.skyWindow) return;
   event.preventDefault();
   state.skyDrag = {
@@ -17330,7 +17238,7 @@ function syncTerminatorTargets() {
 }
 
 function labelRequestBase(viewName) {
-  const density = densitySettings();
+  const density = viewDensity(viewName);
   const overlap = $('label-overlap');
   const obstacles = labelObstacles(viewName || 'disk');
   const frameScale = labelFrameScale(viewName || 'disk');
@@ -17559,6 +17467,7 @@ function scheduleLabelReplan() {
 
 async function refreshLabels() {
   const seq = ++labelSeq;
+  syncAutoDensity();
   if (!state.labelsOn) {
     state.labels.disk = null;
     state.labels.region = null;
@@ -18370,6 +18279,7 @@ function wrap180(x) {
 
 function syncSelectionInputs() {
   clampSelectionInPlace();
+  invalidateNakedEye();
   const s = state.selection;
   if (!s) {
     $('sel-lon').value = ''; $('sel-lat').value = '';
@@ -18780,6 +18690,7 @@ function applyTerrainFloorToControls() {
       `${LIMITS.active_patch ? '当前选框的补片' : currentDataSourceName()}的分辨率）`;
   }
   syncKmPxPresets();
+  syncNakedEyeResolution();
   syncResultScale(true);
   if ($('anim-kmpx-preset')) {
     copyPresetOptions('out-kmpx-preset', 'anim-kmpx-preset', true);
@@ -19017,7 +18928,7 @@ async function loadEphemeris() {
 
 let ephemerisApplying = false;
 
-async function applyEphemeris() {
+async function applyEphemeris(refresh = true) {
   if (ephemerisApplying) return;
   const select = $('ephemeris-mode');
   const choice = ((state.ephemeris && state.ephemeris.available) || [])
@@ -19032,7 +18943,7 @@ async function applyEphemeris() {
     });
     paintEphemeris(payload);
     setStatus(`星历已切换为 ${payload.label}${payload.file ? ' · ' + payload.file : ''}`);
-    autoRefresh();
+    if (refresh) autoRefresh();
   } catch (error) {
     paintEphemeris(state.ephemeris);
     setStatus('星历切换失败：' + String(error.message || error), 'error');
@@ -19183,14 +19094,14 @@ function renderDataSources(payload) {
   updateDataSourceNote();
   renderPatchProducts(online);
   renderPyramids(payload);
-  syncNakedEyeSources();
-  buildNakedEyeResolutionOptions();
+  invalidateNakedEye();
 }
 
 /** The 区域高清补片 menu: the online products, and what a patch would cost. */
 function renderPatchProducts(online) {
   const select = $('patch-product');
   if (!select) return;
+  const previous = select.value;
   select.textContent = '';
   for (const entry of online) {
     const option = document.createElement('option');
@@ -19206,6 +19117,7 @@ function renderPatchProducts(online) {
     option.disabled = true;
     select.appendChild(option);
   }
+  if (online.some(entry => entry.id === previous)) select.value = previous;
   select.disabled = !online.length;
 }
 
@@ -19250,7 +19162,7 @@ function renderPyramids(payload) {
   }
 }
 
-async function choosePyramid(value) {
+async function choosePyramid(value, refresh = true) {
   const select = $('pyramid-select');
   if (!select || !value) return;
   select.disabled = true;
@@ -19266,7 +19178,7 @@ async function choosePyramid(value) {
     renderPyramids(LIMITS.data_sources);
     syncDiskPreviewModes(payload.disk_preview);
     setStatus(`金字塔已切换为 ${payload.name}，重新渲染…`, 'busy');
-    await refreshDisk();
+    if (refresh) await refreshDisk();
     setStatus(`金字塔：${payload.name}`, 'ok');
   } catch (error) {
     setStatus('切换金字塔失败：' + String(error.message || error), 'error');
@@ -19524,11 +19436,14 @@ function sizeCanvas(canvas, img) {
 const EYEPIECE_FIELDS = ['eyepiece-on', 'eyepiece-falloff', 'eyepiece-vignette',
   'eyepiece-distortion', 'eyepiece-mask'];
 
+const SERVICE_SETTING_FIELDS = ['data-source', 'ephemeris-mode', 'pyramid-select', 'patch-product'];
+let settingsMenusReady;
+
 const SETTING_FIELDS = [
-  'when', 'tz', 'lat', 'lon', 'observer-height', 'auto-refresh', ...MOON_RISE_SET_FIELDS,
+  'when', 'tz', 'lat', 'lon', 'observer-height', 'auto-refresh', ...MOON_RISE_SET_FIELDS, 'phase-maria', 'phase-maria-round',
   'mesh-scope', 'mesh-size-mm', 'mesh-base-km', 'mesh-vertical', 'mesh-resolution',
   'mesh-corrected', 'mesh-ellipse',
-  'mesh-moon-size-mm', 'mesh-moon-resolution', 'mesh-blend-light',
+  'mesh-moon-size-mm', 'mesh-moon-resolution', 'mesh-blend-light', 'mesh-photo-kmpx-preset', 'mesh-photo-km',
   'sel-lon', 'sel-lat', 'sel-rotation', 'sel-locked',
   'manual-train', 'aperture', 'focal-ratio', 'focal-length', 'barlow',
   'back-focus', 'obstruction', ...EYEPIECE_FIELDS,
@@ -19537,7 +19452,7 @@ const SETTING_FIELDS = [
   'disk-earthshine-gain',
   'disk-save-sky',
   'photometric-model', 'sun-samples', 'sky-ambient', 'roughness',
-  'data-source',
+  ...SERVICE_SETTING_FIELDS,
   'earthshine-gain', 'earth-geometric-albedo', 'earth-samples',
   'earthshine-tint',
   'out-px', 'out-preset', 'out-ref', 'out-kmpx', 'out-samples', 'surface-texture',
@@ -19545,12 +19460,8 @@ const SETTING_FIELDS = [
   'sky-span', 'sky-label-step', 'sky-labels', 'sky-elongation', 'sky-closeup',
   'sky-moon-track', 'sky-sun-track', 'sky-planets', 'sky-phase-frame',
   'sky-save-ref', 'sky-save-px', 'sky-unannotated', ...REAL_SKY_FIELDS,
-  'seeing', 'seeing-num',
-  'blur-strength', 'diffraction', 'sharpen-radius', 'sharpen-radius-num',
-  'sharpen-strength',
-  'saturation', 'gain', 'offset', 'gamma',
-  'image-rotation', 'image-rotation-num',
-  'noise-poisson', 'noise-gaussian',
+  ...PROC_IMAGING_FIELDS, ...PROC_POST_FIELDS,
+  'lab-light-on', 'lab-light-direction', 'lab-light-altitude',
   'annotate', 'label-language', 'label-density', 'label-font',
   'label-shadow', 'label-colour', 'label-lock', 'label-satellites',
   'label-terminator-priority', 'terminator-min', 'terminator-max',
@@ -19560,16 +19471,16 @@ const SETTING_FIELDS = [
   'text-color', 'text-stroke', 'text-stroke-width', 'text-bold',
   'marker-stroke', 'marker-stroke-width',
   'outline-color', 'outline-width', 'outline-style',
-  'mark-terminator', 'mark-poles', 'mark-limb', 'mark-equator',
-  'mark-libration', 'mark-subsolar', 'mark-nearside',
+  ...DISK_MARKS.map(name => 'mark-' + name),
   'download-annotated', 'download-marks', 'save-format',
   'region-earthshine', 'region-earthshine-gain',
   'disk-centre-lit', 'disk-background',
   'disk-hdr', 'disk-hdr-stops', ...ECLIPSE_CONTROLS,
+  'events-start', 'events-end',
   'anim-start', 'anim-end', 'anim-step', 'anim-step-custom', 'anim-step-unit',
   'anim-fps',
   'anim-origin', 'anim-apparent-size', 'anim-save-frames', 'anim-frames-annotated',
-  'anim-px', 'anim-ref', 'anim-scope', 'anim-earthshine', 'anim-earthshine-gain',
+  'anim-px', 'anim-preset', 'anim-kmpx-preset', 'anim-kmpx', 'anim-ref', 'anim-scope', 'anim-earthshine', 'anim-earthshine-gain',
   'anim-annotated', 'anim-label-lock',
   'anim-samples', 'anim-process', 'anim-timestamp', 'anim-timestamp-corner',
   'anim-timestamp-margin', 'anim-stamp-format', 'anim-stamp-size', 'anim-stamp-bold',
@@ -19612,13 +19523,21 @@ function layoutSettings() {
     return value === null ? measure(selector, dimension) : value;
   };
   const detail = $('annot-detail');
-  const left = document.querySelector('.col-left');
   return {
-    left: pick('--w-left', '.col-left'),
+    left: leftIsHidden() ? leftWidthOpen : pick('--w-left', '.col-left'),
     right: window.__MOON_WORKSPACE__ && rightIsHidden() ? rightWidthOpen : pick('--w-right', '.col-right'),
     disk: pick('--disk-w', '.view-disk'),
     raw: pick('--raw-h', '.view-info', 'height'),
-    left_hidden: !!(left && left.hidden),
+    left_hidden: leftIsHidden(),
+    right_hidden: window.__MOON_WORKSPACE__ && rightIsHidden(),
+    workspace: window.moonWorkspaceSettings?.collect(),
+    light_advanced: $('light-advanced').open,
+    diffraction_open: $('diffraction-toggle').getAttribute('aria-expanded') === 'true',
+    train_tab: state.trainTab,
+    result_tab: state.resultTab,
+    live_zoom: liveZoom,
+    disk_view: {zoom: views.disk.zoom, x: views.disk.panX, y: views.disk.panY},
+    closeup_view: {zoom: views.raw.zoom, ...closeupCentre},
     annot_open: detail ? !detail.hidden : true,
   };
 }
@@ -19642,6 +19561,29 @@ function applyLayoutSettings(layout) {
     setLeftHidden(Boolean(layout.left_hidden), Number(layout.left) || undefined);
     applied += 1;
   }
+  if (window.__MOON_WORKSPACE__ && typeof layout.right_hidden === 'boolean') {
+    setRightHidden(layout.right_hidden, Number(layout.right) || undefined);
+  }
+  if (typeof layout.light_advanced === 'boolean') $('light-advanced').open = layout.light_advanced;
+  if (typeof layout.diffraction_open === 'boolean') {
+    $('diffraction-toggle').setAttribute('aria-expanded', String(layout.diffraction_open));
+    $('diffraction-psf').hidden = !layout.diffraction_open;
+  }
+  if (layout.train_tab) setTrainTab(layout.train_tab);
+  if (layout.result_tab) setResultTab(layout.result_tab);
+  if (Number.isFinite(layout.live_zoom)) setLiveZoom(clamp(layout.live_zoom, 0.4, 8));
+  if (layout.workspace) window.moonWorkspaceSettings?.apply(layout.workspace);
+  const disk = layout.disk_view, closeup = layout.closeup_view;
+  if (disk && [disk.x, disk.y, disk.zoom].every(Number.isFinite)) {
+    views.disk.panX = disk.x;
+    views.disk.panY = disk.y;
+    setZoom('disk', disk.zoom);
+  }
+  if (closeup && [closeup.x, closeup.y, closeup.zoom].every(Number.isFinite)) {
+    closeupCentre.x = clamp(closeup.x, 0, 1);
+    closeupCentre.y = clamp(closeup.y, 0, 1);
+    setZoom('raw', closeup.zoom);
+  }
   if (layout.annot_open !== undefined) {
     setLabelControls(Boolean(layout.annot_open));
     applied += 1;
@@ -19661,7 +19603,26 @@ function collectSettings() {
   // record "off" however the page looked.  The mirror is a pair of such latches
   // and is recorded the way the old select recorded it.
   values['annotate'] = state.labelsOn;
+  values['label-density-auto'] = state.autoDensity;
   values['image-mirror'] = mirrorMode();
+  values['raw-mirror'] = state.rawMirror;
+  values['disk-mirror'] = diskMirrorMode();
+  values['selection-visible'] = !state.selectionHidden;
+  values['disk-sky-angle'] = state.diskSkyView;
+  values['occultation-track'] = state.occultationTrack;
+  values['view-3d'] = state.view3d;
+  if (state.view3d) {
+    values['mesh-corrected'] = !!state.correctedBefore3d;
+    values.globe = {...state.globe3d};
+  }
+  values['moon-lang'] = state.moonLang;
+  values['moon-origin'] = state.moonOrigin;
+  values.ruler = {x: ruler.x, y: ruler.y, km: ruler.km};
+  values['manual-sun'] = state.manualSun && {...state.manualSun};
+  values['event-kind'] = state.eventKind;
+  values['event-visible-only'] = !!state.eventVisibleOnly;
+  // A regional patch is transient. Only a local global source can be restored.
+  values['data-source'] = LIMITS.data_sources?.selected || values['data-source'];
   // Two more latches: the satellite A/a toggle and 针对选框标注.
   values['label-satellite'] = satelliteMode();
   values['label-focus'] = $('label-focus')
@@ -19692,7 +19653,7 @@ function collectSettings() {
 }
 
 /** Put a loaded file back into the controls, then rebuild every derived state. */
-function applySettings(values) {
+function applySettings(values, boot = false) {
   // A legacy model selection always meant eclipse simulation was enabled.
   if (values['eclipse-model'] !== undefined && values['eclipse-toggle'] === undefined) {
     values = { ...values, 'eclipse-toggle': true };
@@ -19710,8 +19671,12 @@ function applySettings(values) {
     $(id).setAttribute('aria-pressed', String(values[id] === true));
     applied++;
   }
+  // A corrected box is forced while the globe is active. Restore the saved
+  // flat view choice first, then let setView3d enforce that constraint again.
+  if (state.view3d && typeof values['view-3d'] === 'boolean') setView3d(false);
   let whenNow = false;
   for (const id of SETTING_FIELDS) {
+    if (SERVICE_SETTING_FIELDS.includes(id)) continue;
     if (values[id] === undefined) continue;
     const element = $(id);
     if (!element) continue;
@@ -19727,7 +19692,20 @@ function applySettings(values) {
     applied++;
     // Range inputs drive their <output> spans from an input listener; a value
     // written straight into the control would leave the number behind.
-    if (element.type === 'range') element.dispatchEvent(new Event('input'));
+    if (element.type === 'range' && id !== 'label-density') element.dispatchEvent(new Event('input'));
+  }
+  // A saved value is not a drag across the detent. Preserve older manual
+  // settings, including zero and the range above 1.
+  if (values['label-density'] !== undefined || values['label-density-auto'] !== undefined) {
+    state.autoDensity = typeof values['label-density-auto'] === 'boolean'
+      ? values['label-density-auto'] : boot && Number(values['label-density']) === 0.5;
+    state.densityDetentSeen = !state.autoDensity && Number($('label-density').value) > 1;
+    state.densityLocked = false;
+    state.regionDensity = null;
+    updateDensityLabel();
+  }
+  if (values.parallel !== undefined && LIMITS.cpu_count && Number($('parallel').value) > LIMITS.cpu_count) {
+    $('parallel').value = String(LIMITS.cpu_count);
   }
   if (whenNow) {
     writeWhenField(wallClockNow());
@@ -19739,6 +19717,16 @@ function applySettings(values) {
   // beside the field has to follow the stored number too.
   updateHemisphereLabels();
   syncMoonRiseSetInputs();
+  if (['topo', 'geo'].includes(values['moon-origin'])) {
+    state.moonOrigin = values['moon-origin'];
+    saveMoonPreference('origin', state.moonOrigin);
+    if (state.geometry) fillMoonOrigins(state.geometry);
+  }
+  if (['zh', 'en'].includes(values['moon-lang'])) setMoonLanguage(values['moon-lang']);
+  if (values['phase-maria'] !== undefined || values['phase-maria-round'] !== undefined) {
+    if (values['phase-maria-round'] === undefined) $('phase-maria-round').checked = false;
+    syncPhaseMaria();
+  }
   // A stored file can ask for the corrected box and leave the export's
   // projection switch in any state; the corrected box owns that switch.
   syncMeshEllipse();
@@ -19751,14 +19739,41 @@ function applySettings(values) {
   }
   // A stored 轨迹特写 choice is the reader's, not the automatic heuristic's.
   if (values['sky-closeup'] !== undefined) state.skyCloseupTouched = true;
-  if (REAL_SKY_FIELDS.some(id => values[id] !== undefined)) realSkySettingsChanged();
+  if (typeof values['disk-sky-angle'] === 'boolean') state.diskSkyView = values['disk-sky-angle'];
+  if (values['disk-sky-angle'] !== undefined || REAL_SKY_FIELDS.some(id => values[id] !== undefined)) realSkySettingsChanged();
+  if (typeof values['occultation-track'] === 'boolean') {
+    state.occultationTrack = values['occultation-track'];
+    $('occultation-track').setAttribute('aria-pressed', String(state.occultationTrack));
+    syncOccultationTrack();
+  }
+  if (values['disk-mirror'] !== undefined) syncDiskMirrorMode(values['disk-mirror']);
+  if (['horizontal', 'vertical', 'none'].includes(values['raw-mirror'])) state.rawMirror = values['raw-mirror'];
+  if (values.ruler) {
+    const {x, y, km} = values.ruler;
+    if ([x, y, km].every(Number.isFinite) && km >= 0) {
+      Object.assign(ruler, {x: clamp(x, 0, 1), y: clamp(y, 0, 1), km, selected: false});
+    }
+  }
+  if (values['lab-light-on'] !== undefined) {
+    $('lab-light-direction').disabled = $('lab-light-altitude').disabled = !$('lab-light-on').checked;
+    const light = values['manual-sun'];
+    state.manualSun = light && [light.lon, light.lat, light.altitude_deg].every(Number.isFinite)
+      && Math.abs(light.lat) <= 90 && Math.abs(light.altitude_deg) <= 90 && ['N','S','E','W'].includes(light.direction)
+      ? {lon: light.lon, lat: light.lat, altitude_deg: light.altitude_deg, direction: light.direction} : null;
+    $('lab-light-reference').textContent = state.manualSun ? coordText(light.lon, light.lat) : '实际太阳';
+  }
   applySensorType();
   applyLock();
   updateLockHint();
   // *From* the inputs, not into them: the file's sel-lon/sel-lat were just
   // written there, and syncing the other way would overwrite them with whatever
   // the page happened to have selected.
-  selectionFromInputs(true);
+  if (values.selection === null) {
+    state.selection = null;
+    syncSelectionInputs();
+  } else if (values['sel-lon'] !== undefined || values['sel-lat'] !== undefined) {
+    selectionFromInputs(true);
+  }
   if (values['selection'] && typeof values['selection'] === 'object') {
     state.selectionRotationVisible = false;
     const saved = values['selection'];
@@ -19780,6 +19795,29 @@ function applySettings(values) {
       syncSelectionInputs();
     }
   }
+  if (values['view-3d'] === true) {
+    setView3d(true);
+    const globe = values.globe;
+    if (globe && [globe.lon, globe.lat, globe.zoom].every(Number.isFinite)) {
+      state.globe3d = {lon: globe.lon % 360, lat: clamp(globe.lat, -90, 90), zoom: clamp(globe.zoom, 0.45, 3.2)};
+      state.globe3dInit = true;
+    }
+  }
+  if (typeof values['selection-visible'] === 'boolean') setSelectionVisible(values['selection-visible']);
+  ellipseModeWasOn = selectionEllipse();
+  updateMeshPlan();
+  // Presets can disappear when a file comes from a different DEM.
+  for (const [id, input, fallback] of [
+    ['out-kmpx-preset', 'out-kmpx', 'disk'],
+    ['anim-kmpx-preset', 'anim-kmpx', 'native'],
+    ['mesh-photo-kmpx-preset', 'mesh-photo-km', 'disk'],
+  ]) {
+    const select = $(id);
+    if (values[id] !== undefined && ![...select.options].some(o => o.value === select.value && !o.disabled)) {
+      select.value = fallback;
+    }
+    $(input).hidden = select.value !== 'custom';
+  }
   updateSamplesInfo();
   updateSharpenMethod();
   syncOutputScale('pixels');
@@ -19787,7 +19825,7 @@ function applySettings(values) {
   syncClassChips();
   refreshClassLabels();
   syncMarkChips();
-  setMirrorMode(values['image-mirror'] || 'none');
+  setMirrorMode(values['image-mirror'] ?? mirrorMode());
   // The satellite toggle is a latch on a button; putting it back is a text and
   // an aria-pressed, not an input value.
   if (values['label-satellite'] !== undefined) {
@@ -19800,16 +19838,26 @@ function applySettings(values) {
       String(Boolean(values['label-focus'])));
   }
   syncEarthshineGain('earthshine-gain');
+  if (values['preview-preset'] !== undefined) syncDiskPreviewModes(LIMITS.disk_preview);
   syncResolutionPicker('preview-px', 'preview-preset');
   syncResolutionPicker('disk-px', 'disk-preset');
   syncResolutionPicker('out-px', 'out-preset');
   syncResolutionPicker('anim-px', 'anim-preset');
-  // The data source is a server-side choice wearing a <select>'s clothes: the
-  // file records the product, and putting it back means asking the server, not
-  // just writing the value.
-  if (values['data-source'] && $('data-source').value !== values['data-source']) {
-    $('data-source').value = values['data-source'];
-    chooseDataSource(values['data-source']);
+  if (values['event-kind'] !== undefined) {
+    const kind = values['event-kind'];
+    if (typeof kind === 'string' && ($('event-kind-' + kind)?.type === 'radio'
+        || (kind.startsWith('clair:') && (boot || state.clairRows?.some(row => row.kind === kind))))) {
+      state.eventKind = kind;
+    }
+    syncEventKinds();
+  }
+  if (typeof values['event-visible-only'] === 'boolean') {
+    state.eventVisibleOnly = values['event-visible-only'];
+    syncEventVisibleButtons();
+  }
+  if (!boot && ['event-kind', 'events-start', 'events-end', 'event-visible-only'].some(id => id in values)) {
+    if (state.eventImported) renderImportedEventList();
+    else loadEvents();
   }
   updateDiskScale();
   // A stored file may turn HDR on and set the format to JPEG at once, so the
@@ -19851,12 +19899,36 @@ function applySettings(values) {
   return applied;
 }
 
-/** Read a settings file the reader picked, and apply it.
- *
- * The file is a page of parameters in the same shape `/api/settings/save`
- * writes -- `{schema, saved_utc, settings: {...}}` -- so importing one is the
- * same `applySettings()` the server's own files go through, with no request.
- */
+// Apply service-backed choices before dependent controls and the first frame.
+// A file can select existing resources, never start a download or a bake.
+async function applySettingsFile(values, boot = false) {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('配置格式错误');
+  await settingsMenusReady;
+  const mode = values['ephemeris-mode'];
+  if (mode && mode !== $('ephemeris-mode').value &&
+      state.ephemeris?.available?.some(entry => entry.id === mode)) {
+    $('ephemeris-mode').value = mode;
+    await applyEphemeris(false);
+  }
+  const source = values['data-source'];
+  if (typeof source === 'string' && !/^(online|region):/.test(source) &&
+      source !== LIMITS.data_sources?.selected &&
+      LIMITS.data_sources?.sources?.some(entry => entry.id === source)) {
+    await chooseDataSource(source);
+  }
+  const pyramid = values['pyramid-select'];
+  if (pyramid && pyramid !== LIMITS.data_sources?.pyramid_selected &&
+      LIMITS.data_sources?.pyramids?.some(entry => entry.id === pyramid && entry.baked !== false)) {
+    await choosePyramid(pyramid, false);
+  }
+  const product = values['patch-product'];
+  if (product && [...$('patch-product').options].some(entry => entry.value === product && !entry.disabled)) {
+    $('patch-product').value = product;
+  }
+  return applySettings(values, boot);
+}
+
+/** Apply a local file without uploading it to the settings directory. */
 async function importSettingsFile() {
   const picker = $('settings-pick');
   const file = picker && picker.files && picker.files[0];
@@ -19864,7 +19936,7 @@ async function importSettingsFile() {
   try {
     const payload = JSON.parse(await file.text());
     const values = payload.settings || payload;
-    const count = applySettings(values);
+    const count = await applySettingsFile(values);
     $('settings-name').value = file.name.replace(/\.(conf|json)$/i, '');
     setStatus(`已导入 ${file.name}：应用了 ${count} 项参数，正在重算…`, 'busy');
     await refreshDisk();
@@ -20010,7 +20082,7 @@ async function loadSettings() {
   }
   try {
     const payload = await post('/api/settings/load', { name });
-    const count = applySettings(payload.settings || {});
+    const count = await applySettingsFile(payload.settings || {});
     $('settings-name').value = payload.name;
     setStatus(`已导入 ${payload.name}.conf：应用了 ${count} 项参数，正在重算…`, 'busy');
     await refreshDisk();
@@ -21160,7 +21232,7 @@ function activeTarget() {
 }
 
 /** Switch between event forecasts, animation and 3D model exports. */
-function setProcTab(name) {
+function setProcTab(name, restore = false) {
   state.procTab = ['events', 'animation', 'model'].includes(name) ? name : 'events';
   for (const button of document.querySelectorAll('#proc-tabs .tab')) {
     if (!button.dataset.proc) continue;
@@ -21169,6 +21241,7 @@ function setProcTab(name) {
   $('proc-events').hidden = state.procTab !== 'events';
   $('proc-animation').hidden = state.procTab !== 'animation';
   $('proc-model').hidden = state.procTab !== 'model';
+  if (restore) return;
   if (state.procTab === 'events') {
     fillEventRange();
     loadEvents();
@@ -22990,6 +23063,14 @@ function renderImportedEventList() {
   }
 }
 
+function toolMinimumSize(id) {
+  const feature = id === 'birthday-window' || id === 'naked-eye-window';
+  return {
+    width: Math.min(feature ? 520 : 420, (window.innerWidth || 1280) - (feature ? 16 : 8)),
+    height: Math.min(feature ? 400 : 240, (window.innerHeight || 800) - (feature ? 16 : 8)),
+  };
+}
+
 /** The editable box of the event table, clamped to the viewport. */
 function eventWindowBox(id = 'event-window') {
   const viewportW = window.innerWidth || 1280;
@@ -23000,10 +23081,11 @@ function eventWindowBox(id = 'event-window') {
     left: (viewportW - Math.min(1280, viewportW * 0.92)) / 2,
     top: (viewportH - Math.min(760, viewportH * 0.76)) / 2,
   };
-  box.width = Math.min(viewportW - 8, Math.max(420, box.width));
-  box.height = Math.min(viewportH - 8, Math.max(240, box.height));
+  const min = toolMinimumSize(id);
+  box.width = Math.min(viewportW - 8, Math.max(min.width, box.width));
+  box.height = Math.min(viewportH - 8, Math.max(min.height, box.height));
   box.left = Math.max(4, Math.min(viewportW - box.width - 4, box.left));
-  box.top = Math.max(4, Math.min(viewportH - box.height - 4, box.top));
+  box.top = Math.max(4, Math.min(viewportH - visibleToolHeight(id, box.height) - 4, box.top));
   state.eventWindowBoxes[id] = box;
   return box;
 }
@@ -23069,8 +23151,7 @@ function wireEventWindow(id = 'event-window') {
         box.top += dy;
         box.height -= dy;
       }
-      const minWidth = Math.min(420, (window.innerWidth || 1280) - 8);
-      const minHeight = Math.min(240, (window.innerHeight || 800) - 8);
+      const {width: minWidth, height: minHeight} = toolMinimumSize(id);
       if (box.width < minWidth) {
         if (drag.mode.includes('w')) box.left -= minWidth - box.width;
         box.width = minWidth;
@@ -23098,20 +23179,20 @@ function wireEventWindow(id = 'event-window') {
 
 async function openEventWindow() {
   const backdrop = $('event-window-backdrop');
-  if (!backdrop) return;
+  if (!showTool('event-window')) return;
+  applyEventWindowBox();
   if (!state.eventTable.length && !state.eventImported) {
     // The pane may never have been opened; the window is a way in, so it fills
     // the same range the pane would.
     fillEventRange();
     await loadEvents();
   }
+  if (backdrop.hidden) return;
   renderEventWindowRows();
-  applyEventWindowBox();
-  backdrop.hidden = false;
   syncEventHorizontalScroll();
   $('event-window-status').textContent = state.eventImported
     ? '导入的事件列表' : '当前预报';
-  $('event-window-close').focus();
+  if (frontTool() === 'event-window') $('event-window-close').focus();
 }
 
 function closeEventWindow() {
@@ -23271,19 +23352,12 @@ function wireClairEditor() {
   };
   wireEventWindow('clair-editor');
   opener.addEventListener('click', async () => {
+    if (!showTool('clair-editor')) return;
     applyEventWindowBox('clair-editor');
-    backdrop.hidden = false;
     await clairEditorAction('open');
-    if (!backdrop.hidden && !backdrop.contains(document.activeElement)) $('clair-editor-close').focus();
+    if (frontTool() === 'clair-editor' && !backdrop.contains(document.activeElement)) $('clair-editor-close').focus();
   });
   $('clair-editor-close').addEventListener('click', close);
-  backdrop.addEventListener('click', (event) => { if (event.target === backdrop) close(); });
-  document.addEventListener('keydown', (event) => {
-    if (!backdrop.hidden && event.key === 'Escape') {
-      event.stopImmediatePropagation();
-      close();
-    }
-  }, true);
   for (const [button, action] of [
     ['refresh', 'refresh'], ['restore', 'restore'], ['clear', 'clear_custom'], ['save', 'save'],
   ]) {
@@ -23495,8 +23569,7 @@ function copyPresetOptions(sourceId, targetId, keep) {
   const owned = new Set(own.map((option) => option.value));
   const rows = [...own];
   for (const option of source.options) {
-    // One 自定义, not two: the target already has the row that reveals its own
-    // input, and the copied one would be a second control for the same number.
+    // Shared rows, including 自定义, follow the source menu order.
     if (owned.has(option.value)) continue;
     rows.push(option);
   }
@@ -23518,9 +23591,8 @@ function copyPresetOptions(sourceId, targetId, keep) {
  *
  * The range boxes are local, the library wants instants: the same conversion
  * ``whenPayload`` does for the observer's own time. */
-function localToUtc(value) {
+function localToUtc(value, offset = Number($('tz').value) || 0) {
   if (!value) return '';
-  const offset = Number($('tz').value) || 0;
   const typed = String(value).length === 16 ? value + ':00' : String(value);
   const asUtc = Date.parse(typed + 'Z');
   if (!Number.isFinite(asUtc)) return '';
@@ -24973,6 +25045,7 @@ function init() {
 
   bindOutputs();
   wireDoubleClickReset(RESETTABLE_SLIDERS);
+  wireDoubleClickReset([...ECLIPSE_CONTROLS, ...REAL_SKY_FIELDS].filter(id => $(id).type === 'range'));
   wireCombinedResolution('preview-px', 'preview-preset');
   wirePreviewResolutionEdit();
   // 采样 changes the picture, so it re-renders like a size change does.
@@ -25026,13 +25099,6 @@ function init() {
   applyLock();
   updateLockHint();
   buildClassToggles();
-  // Apply root defaults only after every dynamic control exists (the class
-  // switches are built just above), so their saved states are not skipped.
-  // The server injects the object before this script runs.
-  const bootDefaults = window.__MOON_DEFAULT_SETTINGS__;
-  if (bootDefaults && typeof bootDefaults === 'object') {
-    applySettings(bootDefaults);
-  }
   for (const id of ['when', 'tz', 'lat', 'lon', 'observer-height']) {
     for (const event of ['input', 'change', 'observation-time-changed']) {
       $(id).addEventListener(event, refreshRecommendationForDate);
@@ -25062,7 +25128,7 @@ function init() {
     });
   }
   const limitsReady = loadLimits();
-  loadEphemeris();
+  const ephemerisReady = loadEphemeris();
   // The landform index is 900 KB and 60 ms over loopback; fetching it while the
   // first render is still running is what makes the search box instant and puts
   // the per-class counts on the switches.
@@ -25221,6 +25287,8 @@ function init() {
   });
   // The phase disc is a picture too: the strip shows it at column size, and
   // clicking asks for it at the size a reader would put in a document.
+  $('phase-maria').addEventListener('change', syncPhaseMaria);
+  $('phase-maria-round').addEventListener('change', drawPhaseStrip);
   $('phase-canvas').addEventListener('click', () => {
     if (!state.geometry) { setStatus('等整月面渲染出来再保存月相图', 'error'); return; }
     const canvas = document.createElement('canvas');
@@ -25308,7 +25376,7 @@ function init() {
     await loadClairMenu(true);
     await loadEvents();
   });
-  loadClairMenu();
+  settingsMenusReady = Promise.all([limitsReady, ephemerisReady, loadClairMenu()]);
   for (const id of ['events-start', 'events-end']) {
     const field = $(id);
     if (field) field.addEventListener('change', loadEvents);
@@ -25413,9 +25481,10 @@ function init() {
     $('label-satellites').checked = true;
     $('label-focus').setAttribute('aria-pressed', 'false');
     syncMarkChips();
+    state.autoDensity = true;
     state.densityDetentSeen = false;
     state.densityLocked = false;
-    updateDensityLabel();
+    syncAutoDensity();
     refreshLabelPlans();
     setStatus(edited
       ? `标注设置已复位（连同 ${edited} 处手动改动）`
@@ -25424,17 +25493,13 @@ function init() {
   // Folded to start with: the panel exists for the reader who goes looking for
   // a named crater, and the picture is what everyone else came for.
   setLabelControls(false);
-  for (const id of ['label-density', 'label-language']) {
-    const element = $(id);
-    if (!element) continue;
-    element.addEventListener('change', () => {
-      if (id === 'label-language') refreshClassLabels();
-      if (state.labelsOn) {
-        setStatus(id === 'label-language' ? '正在切换地名语言…' : '正在重排月面地貌…', 'busy');
-        refreshLabels().then(() => setStatus('就绪'));
-      }
-    });
-  }
+  $('label-language').addEventListener('change', () => {
+    refreshClassLabels();
+    if (state.labelsOn) {
+      setStatus('正在切换地名语言…', 'busy');
+      refreshLabels().then(() => setStatus('就绪'));
+    }
+  });
   // The night-side switch changes *what* is labelled, so it is a request; the
   // class switches do the same and were wired in buildClassToggles().
   $('label-shadow').addEventListener('change', () => {
@@ -25547,9 +25612,6 @@ function init() {
     // Clearing lets the same file be chosen twice; a file input that keeps its
     // value fires no change event the second time.
     event.target.value = '';
-  });
-  $('event-window-backdrop').addEventListener('click', (event) => {
-    if (event.target === $('event-window-backdrop')) closeEventWindow();
   });
   $('anim-start-sync').addEventListener('click', () => {
     syncRangeTime('anim-start', '动画开始');
@@ -25738,6 +25800,7 @@ function init() {
   const density = $('label-density');
   density.addEventListener('pointerdown', () => { state.densityLocked = false; });
   density.addEventListener('input', () => {
+    state.autoDensity = false;
     let value = Number(density.value);
     if (value > 1 && !state.densityDetentSeen) {
       value = 1;
@@ -25750,10 +25813,18 @@ function init() {
     updateDensityLabel();
   });
   density.addEventListener('change', () => {
+    state.autoDensity = false;
     state.densityLocked = false;
     updateDensityLabel();
-    const settings = densitySettings();
-    setStatus(`密度 ${settings.labels} 条（最小半径 ${settings.min_radius_px} px），重新排版…`, 'busy');
+    if (state.labelsOn) {
+      setStatus('正在重排月面地貌…', 'busy');
+      refreshLabels().then(() => setStatus('就绪'));
+    }
+  });
+  density.addEventListener('dblclick', () => {
+    state.autoDensity = true;
+    state.densityLocked = state.densityDetentSeen = false;
+    syncAutoDensity(true);
     if (state.labelsOn) refreshLabels();
   });
   $('out-samples').addEventListener('change', () => {
@@ -26274,6 +26345,10 @@ function init() {
     if (control.type === 'range') control.addEventListener('input', changeEclipse);
     control.addEventListener('change', changeEclipse);
   }
+  $('eclipse-reset').addEventListener('click', () => {
+    resetFields(ECLIPSE_CONTROLS);
+    changeEclipse();
+  });
 
   // Output size and selection change what has to be ray-marched.
   for (const id of ['out-px', 'out-ref', 'out-samples',
@@ -26403,31 +26478,99 @@ function init() {
   }
   document.addEventListener('pointermove', skyPointerMove);
   document.addEventListener('pointerup', skyPointerUp);
+  for (const name of toolNames) {
+    const backdrop = $(name + '-backdrop');
+    backdrop.addEventListener('pointerdown', () => raiseTool(name), true);
+    backdrop.addEventListener('focusin', () => raiseTool(name));
+  }
   document.addEventListener('keydown', (event) => {
     if (event.code === 'Space' && !event.defaultPrevented && !event.altKey
         && !event.ctrlKey && !event.metaKey
         && (!event.target?.closest || !event.target.closest(
           'input, textarea, select, button, a, summary, [contenteditable], [role="button"], [role="dialog"]'))
-        && $('disk-generate-modal').hidden && $('event-window-backdrop').hidden
-        && $('clair-editor-backdrop').hidden
-        && !state.curveOpen && !state.skyOpen && !state.experimentOpen
-        && $('calculator-backdrop').hidden) {
+        && $('disk-generate-modal').hidden) {
       event.preventDefault();
       centreDisk();
       return;
     }
-    if (event.key !== 'Escape' || !$('real-sky-settings').hidden) return;
-    if (!$('calculator-backdrop').hidden) setCalculatorOpen(false);
-    else if (state.curveOpen) closeCurve();
-    else if (state.skyOpen) closeSky();
-    else if (state.nakedEyeOpen) closeNakedEye();
-    else if (state.experimentOpen) closeExperiment();
+    if (event.key !== 'Escape' || event.defaultPrevented || !$('disk-generate-modal').hidden) return;
+    const name = frontTool();
+    if (name) {
+      event.preventDefault();
+      $(name + '-close').click();
+    }
   });
   // 曲线图: the door, the window and its chart modes.
   $('curve-open').addEventListener('click', openCurve);
   $('curve-close').addEventListener('click', closeCurve);
-  $('experiment-open').addEventListener('click', event => {
-    openExperiment(window.__MOON_WORKSPACE__ ? 'naked' : state.experimentTab, event.currentTarget);
+  $('sun-open').addEventListener('click', openExperiment);
+  $('birthday-open').addEventListener('click', openBirthday);
+  $('birthday-close').addEventListener('click', closeBirthday);
+  wireEventWindow('birthday-window');
+  $('experiment-open').addEventListener('click', openNakedEye);
+  $('naked-eye-close').addEventListener('click', closeNakedEye);
+  wireEventWindow('naked-eye-window');
+  wireNakedEyeAngle();
+  $('naked-eye-advanced-toggle').addEventListener('click', () => {
+    const panel = $('naked-eye-advanced');
+    panel.hidden = !panel.hidden;
+    $('naked-eye-advanced-toggle').setAttribute('aria-expanded', String(!panel.hidden));
+    sizeNakedEye();
+  });
+  $('naked-eye-generate').addEventListener('click', generateNakedEye);
+  for (const id of ['naked-eye-rotation', 'naked-eye-elevation', 'naked-eye-relief']) {
+    const field = $(id);
+    const output = $(id + '-out');
+    const editable = output.tagName === 'INPUT';
+    const showValue = () => {
+      const unit = id === 'naked-eye-relief' ? '×' : '°';
+      const label = field.value + unit;
+      if (editable) output.value = label;
+      else output.textContent = label;
+      field.setAttribute('aria-valuetext', label);
+      paintRange(field);
+    };
+    const update = () => {
+      showValue();
+      invalidateNakedEye();
+    };
+    field.addEventListener('input', update);
+    field.addEventListener('dblclick', () => {
+      field.value = field.defaultValue;
+      update();
+    });
+    if (!editable) continue;
+    output.addEventListener('focus', () => {
+      output.value = field.value;
+      output.select();
+    });
+    output.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' && event.key !== 'Enter') return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (event.key === 'Escape') output.value = field.value;
+      output.blur();
+    });
+    output.addEventListener('blur', () => {
+      const old = field.value;
+      const value = output.value.trim().replace(/[°×]$/, '');
+      if (!value) field.value = field.defaultValue;
+      else if (Number(value) >= Math.max(0, Number(field.min)) && Number(value) <= Number(field.max))
+        field.value = value;
+      showValue();
+      if (field.value !== old) invalidateNakedEye();
+    });
+  }
+  $('naked-eye-kmpx-preset').addEventListener('change', () => {
+    syncNakedEyeResolution();
+    invalidateNakedEye();
+    if (!$('naked-eye-kmpx').hidden) $('naked-eye-kmpx').focus();
+  });
+  $('naked-eye-kmpx').addEventListener('input', invalidateNakedEye);
+  $('naked-eye-sync').addEventListener('click', () => {
+    const button = $('naked-eye-sync');
+    button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    invalidateNakedEye();
   });
   $('experiment-close').addEventListener('click', closeExperiment);
   $('experiment-head').addEventListener('pointerdown', experimentHeadDown);
@@ -26438,27 +26581,22 @@ function init() {
   }
   document.addEventListener('pointermove', experimentWindowPointerMove);
   document.addEventListener('pointerup', experimentWindowPointerUp);
-  // 裸眼3D lives as the third tab of 实验功能; only its controls are wired here.
-  $('naked-eye-from-main').addEventListener('click', nakedEyeSetFromMain);
-  $('naked-eye-time').addEventListener('change', refreshNakedEyeInfo);
-  $('naked-eye-time').addEventListener('input', scheduleNakedEyeInfo);
-  $('naked-eye-time-delta').addEventListener('change', refreshNakedEyeInfo);
-  $('naked-eye-time-delta').addEventListener('input', scheduleNakedEyeInfo);
-  $('naked-eye-baseline').addEventListener('change', refreshNakedEyeInfo);
-  $('naked-eye-baseline').addEventListener('input', scheduleNakedEyeInfo);
-  $('naked-eye-direction').addEventListener('change', refreshNakedEyeInfo);
-  $('naked-eye-source').addEventListener('change', () => {
-    nakedEyeSourceChanged();
+  for (const mode of ['parallel', 'cross']) {
+    $('naked-eye-' + mode).addEventListener('click', () => {
+      state.nakedEyeMode = mode;
+      paintNakedEye();
+    });
+  }
+  $('naked-eye-width').addEventListener('input', () => {
+    state.nakedEyeWidths[state.nakedEyeMode] = Number($('naked-eye-width').value);
+    sizeNakedEye();
   });
-  $('naked-eye-kmpx-preset').addEventListener('change', () => {
-    syncNakedEyeKmPx();
-    if ($('naked-eye-kmpx-preset').value === 'custom'
-        && $('naked-eye-kmpx').focus) {
-      $('naked-eye-kmpx').focus();
-    }
+  $('naked-eye-width').addEventListener('dblclick', () => {
+    delete state.nakedEyeWidths[state.nakedEyeMode];
+    sizeNakedEye();
   });
-  $('naked-eye-kmpx').addEventListener('change', syncNakedEyeKmPx);
-  $('naked-eye-generate').addEventListener('click', generateNakedEye);
+  if (window.ResizeObserver) new ResizeObserver(sizeNakedEye).observe($('naked-eye-stage'));
+  else window.addEventListener('resize', sizeNakedEye);
   $('naked-eye-save').addEventListener('click', saveNakedEye);
   $('experiment-from-main').addEventListener('click', () => {
     experimentSetFromMain();
@@ -26481,10 +26619,6 @@ function init() {
     $(id).addEventListener('keydown', (event) => {
       if (event.key === 'Enter') filterExperiment();
     });
-  }
-  for (const name of ['sun', 'birthday', 'naked']) {
-    $('experiment-tab-' + name).addEventListener('click',
-      () => setExperimentTab(name));
   }
   for (const [id, mode] of [['disk-mirror-h', 'horizontal'],
                             ['disk-mirror-v', 'vertical']]) {
@@ -26542,9 +26676,6 @@ function init() {
   wireEventWindow('calculator-window');
   $('calculator-open').addEventListener('click', () => setCalculatorOpen(true));
   $('calculator-close').addEventListener('click', () => setCalculatorOpen(false));
-  $('calculator-backdrop').addEventListener('click', (event) => {
-    if (event.target === event.currentTarget) setCalculatorOpen(false);
-  });
   $('lab-light-on').addEventListener('change', (event) => {
     $('lab-light-direction').disabled = !event.target.checked;
     $('lab-light-altitude').disabled = !event.target.checked;
@@ -26827,6 +26958,11 @@ function init() {
       if (views[name].body) observer.observe(views[name].body);
     }
   }
+  // Initialise every dynamic menu, view and local preference before applying
+  // the file. Otherwise the remaining setup silently replaces saved choices.
+  const bootDefaults = window.__MOON_DEFAULT_SETTINGS__;
+  const ready = bootDefaults && typeof bootDefaults === 'object' && Object.keys(bootDefaults).length
+    ? applySettingsFile(bootDefaults, true) : limitsReady;
   // The first layout is complete by now (every element is in the document), so
   // the disk starts square rather than at whatever 1fr happened to give.  The
   // fit is a nicety and the render is not: if measuring ever goes wrong, the
@@ -26840,9 +26976,15 @@ function init() {
   // 事件预报's range opens on the current calendar year, and the list is filled
   // on load rather than only after the reader switches tabs: the pane is on
   // screen from the start, so an empty one reads as "no events this year".
-  fillEventRange();
-  loadEvents();
-  void limitsReady.then(refreshDisk);
+  const openLinkedStereo = () => {
+    if (window.location?.hash === '#stereo' && !state.nakedEyeOpen) openNakedEye();
+  };
+  window.addEventListener('hashchange', openLinkedStereo);
+  void ready.then(() => {
+    fillEventRange();
+    loadEvents();
+    return refreshDisk();
+  }).then(openLinkedStereo);
 }
 
 /** Anything that escapes a handler lands here rather than in a console nobody

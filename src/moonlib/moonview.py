@@ -1487,6 +1487,7 @@ def _occlusion(
     sin_elevation: np.ndarray,
     active: np.ndarray,
     cancel: Optional[Any] = None,
+    height_scale: float = 1.0,
 ) -> np.ndarray:
     """March from surface *points* along *directions*; True where blocked.
 
@@ -1540,6 +1541,9 @@ def _occlusion(
             terrain.dem.level_for_ground_scale(max(spacing, first))
         )
     ceiling = _dem_ceiling_km(terrain.dem)
+    if ceiling is not None and height_scale != 1:
+        # The stereo renderer scales the relief, never the reference sphere.
+        ceiling = reference + (ceiling - reference) * height_scale
     remaining = np.ones(subset.size, dtype=bool)
     for step, distance in enumerate(distances):
         # Compact only after half the batch has retired, amortising the copies.
@@ -1573,7 +1577,10 @@ def _occlusion(
             if not remaining.any():
                 break
         lon, lat = _spherical_from_cartesian(sample_points, radius)
-        surface = reference + terrain.dem.sample(lon, lat, levels[step]) - _SHADOW_BIAS_KM
+        heights = terrain.dem.sample(lon, lat, levels[step])
+        if height_scale != 1:
+            heights = heights * height_scale
+        surface = reference + heights - _SHADOW_BIAS_KM
         inside = remaining & (radius < surface)
         if inside.any():
             blocked[subset[inside]] = True
@@ -1734,6 +1741,7 @@ def _shade_rays(
     eclipse_light: Optional[Callable[[np.ndarray], Dict[str, np.ndarray]]] = None,
     eclipse_diagram: Optional[LunarEclipse] = None,
     normal_terrain: Optional[MoonTerrain] = None,
+    hit_range: Optional[np.ndarray] = None,
     cancel: Optional[Any] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
     """Trace and shade one block of rays.
@@ -1759,6 +1767,11 @@ def _shade_rays(
         origin, flat, terrain, level, options, sample_km, steps=steps,
         cancel=cancel,
     )
+    if hit_range is not None:
+        # Subtract the observer distance before storing float32 so a close-up
+        # retains sub-metre precision. A missed ray cannot supply radiance.
+        hit_range.fill(-np.inf)
+        hit_range[hit] = np.linalg.norm(points[hit] - origin, axis=1) - np.linalg.norm(origin)
     sunlit = np.zeros((flat.shape[0], 3), dtype=np.float32)
     earthlit = np.zeros((flat.shape[0], 3), dtype=np.float32)
     block: Dict[str, Any] = {
@@ -1997,6 +2010,7 @@ def _render_bands(
     eclipse: Optional[LunarEclipse] = None,
     cancel: Optional[Any] = None,
     keep_disk_alpha: bool = False,
+    hit_range: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any], Optional[np.ndarray], Optional[np.ndarray]]:
     """Trace and shade a whole frame, one band of rows at a time.
 
@@ -2063,6 +2077,7 @@ def _render_bands(
     def trace(row_start: int, row_stop: int):
         """Trace one band and return its result; pure, so it can run anywhere."""
         band = band_directions(row_start, row_stop)
+        ranges = np.empty(band.shape[0] * band.shape[1], dtype=np.float32) if hit_range is not None else None
         block_sunlit, block_earthlit, hit, block = _shade_rays(
             origin,
             band.reshape(-1, 3),
@@ -2078,8 +2093,15 @@ def _render_bands(
             eclipse_light=eclipse_light,
             eclipse_diagram=eclipse if diagram is not None else None,
             normal_terrain=normal_terrain,
+            hit_range=ranges,
             cancel=cancel,
         )
+        if ranges is not None:
+            # Disjoint rows per worker. Keep a mixed pixel visible if any of
+            # its sub-rays actually reached the requested surface.
+            hit_range[row_start // samples:row_stop // samples] = ranges.reshape(
+                -1, samples, shape[1], samples
+            ).max(axis=(1, 3))
         mask = None
         if block["hits"]:
             hits_per_pixel = hit.reshape(
@@ -2723,6 +2745,7 @@ def render_region(
     cancel: Optional[Any] = None,
     exposure_hint: Optional[float] = None,
     reference_target: bool = False,
+    hit_range: Optional[np.ndarray] = None,
 ) -> MoonRender:
     """Simulate a telescope close-up of one selenographic area.
 
@@ -2784,6 +2807,10 @@ def render_region(
     reference_target
         Aim at the reference sphere so a ground-projected frame can use a
         fixed camera while the terrain window is selected.
+    hit_range
+        Optional floating output buffer (height, width) for reprojection.
+        Stores first-hit range minus observer distance in km, or -inf for
+        sky. At mixed pixels the farthest visible sub-sample is retained.
     settings, terrain, progress
         As for :func:`render_moon`; ``disk_fraction`` is ignored here.
 
@@ -2857,6 +2884,11 @@ def render_region(
             rotation_deg=float(rotation_deg),
         )
     _validate_settings(options)
+    if hit_range is not None and (
+        hit_range.shape != (options.height, options.width)
+        or hit_range.dtype.kind != "f" or not hit_range.flags.writeable
+    ):
+        raise MoonlibError("hit_range needs a writable floating array matching the region.")
     # Upgrade whatever topography we were handed to the finest available: a
     # caller that passes the baked global pyramid is asking for *a* terrain, not
     # specifically the coarse one, and a close-up rendered against it is several
@@ -2992,6 +3024,7 @@ def render_region(
         steps=steps,
         eclipse=eclipse,
         cancel=cancel,
+        hit_range=hit_range,
     )
     stats["terrain_source"] = terrain_source
     stats["span_km"] = float(span_km)
@@ -5054,13 +5087,45 @@ def _earthshine_radiance(
 # ---------------------------------------------------------------------------
 # tone mapping
 # ---------------------------------------------------------------------------
-def eclipse_photo_exposure(exposed: np.ndarray, strength: float) -> np.ndarray:
+def eclipse_photo_exposure(exposed: np.ndarray, strength: float, *,
+                           highlights: float = 0.0, ceiling: float = 1.0) -> np.ndarray:
     """Compress eclipse exposures while preserving the balance of RGB channels.
 
-    The shadow lift and the linear term keep detail at both ends of the
-    exposure. Full strength maps reference white to 0.66 in linear light.
-    One gain per pixel preserves the copper and turquoise hues.
+    Umbrelume ramps in a nominal +9.5 EV during ingress. Cancel that ramp
+    for the bracket only, retaining the observer's EV adjustment. Fuse the
+    three exposures before encoding, using a common gain for all channels.
+    Classic renders keep their original photographic curve.
     """
+    if highlights > 0.0:
+        if strength <= 0.0:
+            return eclipse_highlight_rolloff(exposed, highlights, ceiling)
+        if exposed.ndim == 3 and exposed.shape[0] > 128:
+            result = np.empty_like(exposed)
+            for top in range(0, len(result), 128):
+                rows = slice(top, top + 128)
+                result[rows] = eclipse_photo_exposure(
+                    exposed[rows], strength, highlights=highlights, ceiling=ceiling,
+                )
+            return result
+        peak = np.max(exposed, axis=-1)
+        reference = peak * (2.0 ** (-9.5 * highlights))
+        # Prefer midtones, retaining a floor for a monotonic transition
+        # between brackets. No local or per-frame metering at band edges.
+        fused = np.zeros_like(reference)
+        weights = np.zeros_like(reference)
+        for stops, bias in ((0.0, 0.45), (5.5, 0.24), (12.5, 0.31)):
+            sample = reference * (2.0 ** stops)
+            response = sample / (ceiling + sample)
+            weight = bias * (1.0 + 2.0 * response * (1.0 - response))
+            fused += weight * response
+            weights += weight
+        fused *= ceiling / weights
+        gain = np.divide(fused, peak, out=np.zeros_like(peak), where=peak > 0)
+        combined = exposed * gain[..., None]
+        if strength >= 1.0:
+            return combined
+        base = eclipse_highlight_rolloff(exposed, highlights, ceiling)
+        return (1.0 - strength) * base + strength * combined
     if strength <= 0.0:
         return exposed
     pixels = np.maximum(exposed, 0.0)
@@ -5144,10 +5209,10 @@ def apply_tone_mapping(
             if positive.size:
                 factor *= 1.0 / float(np.percentile(positive, 99.9))
     exposed = np.maximum(data * factor, 0.0)
-    if eclipse_hdr_strength > 0.0:
+    if eclipse_highlight_strength > 0.0 and (kind is ToneMapping.SRGB or eclipse_hdr_strength > 0.0):
+        exposed = eclipse_photo_exposure(exposed, eclipse_hdr_strength, highlights=eclipse_highlight_strength)
+    elif eclipse_hdr_strength > 0.0:
         exposed = eclipse_photo_exposure(exposed, eclipse_hdr_strength)
-    if kind is ToneMapping.SRGB and eclipse_highlight_strength > 0.0:
-        exposed = eclipse_highlight_rolloff(exposed, eclipse_highlight_strength)
 
     if kind is ToneMapping.LINEAR:
         out = exposed

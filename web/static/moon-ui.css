@@ -97,9 +97,6 @@ html[data-ui] :is(.workspace-brand-mark, .moon-mark) {
   display: block;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
-  background: #020304;
 }
 html[data-ui] :is(.workspace-brand, .brand h1) {
   font-size: 15px;
@@ -185,11 +182,12 @@ html[data-ui] .moon-bar :is(.moon-commands, .header-actions, .map-label-bar) but
   border-color: var(--accent-line);
   box-shadow: none;
 }
-html[data-ui] .moon-bar :is(.moon-commands, .header-actions, .map-label-bar) button:enabled:hover {
+html[data-ui] .moon-bar :is(.moon-commands, .header-actions, .map-label-bar) button:enabled:hover:where(:not([data-pointer="touch"])) {
   color: var(--ink);
   border-color: var(--line-strong);
   background: var(--panel-hover);
 }
+html[data-ui] .map-navigation button[data-pointer="touch"] { transition: none; }
 /* Gold distinguishes the whole-image actions from the blue selection workflow. */
 html[data-ui] .col-actions #refresh:not(.aborting),
 html[data-ui] :is(#disk-save, #download, #sky-save, #curve-save, #naked-eye-save):not(:disabled, [aria-disabled=true]) {

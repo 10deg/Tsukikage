@@ -114,7 +114,7 @@ function featureName(feature) {
   }
   const letter = satelliteLetter(feature);
   if (letter && !state.satelliteFull) return letter;
-  const zh = String(feature.name_zh || '').trim();
+  const zh = catalogueChineseName(feature);
   const en = String(feature.name_en || feature.name || '').trim();
   if (state.language === 'en') return en || zh;
   let chinese = zh || en;
@@ -135,8 +135,19 @@ function catalogueChineseName(feature) {
   if (!letter) return zh;
   const suffix = zh.endsWith('坑') ? letter + '坑' : letter;
   if (!zh.endsWith(suffix)) return zh;
-  const base = zh.slice(0, -suffix.length).trimEnd();
+  let base = zh.slice(0, -suffix.length).trimEnd();
+  if (suffix.endsWith('坑')) base = base.replace(/^\[([^\]]+)坑\]$/, '[$1]');
   return base ? `${base} ${suffix}` : zh;
+}
+
+/** Detail titles always identify the object, even in letter-only mode. */
+function featureFullName(feature) {
+  const en = String(feature.name_en || feature.name || '').trim();
+  if (feature.class === 'lunar100') return en;
+  const zh = catalogueChineseName(feature);
+  if (state.language === 'en') return en || zh;
+  if (state.language === 'both' && zh && en && zh !== en) return zh + '·' + en;
+  return zh || en;
 }
 
 /** A search result: Chinese name, with the original English in parentheses. */
@@ -233,6 +244,7 @@ const state = {
   featureSeq: 0,
   featureTimer: null,
   selected: null,
+  searchTarget: null,
   family: null,
   textDrag: null,
   labelShift: {},
@@ -240,11 +252,13 @@ const state = {
   hover: null,
   language: 'zh',
   density: {},
+  autoDensity: true,
   densityGate: null,
   densityGateSource: null,
   densityGateKey: '',
   projection: 'equirect',
   lighting: null,
+  moonOrigin: 'topo',
   lightingOn: false,
   lightingKey: '',
   marks: { terminator: true, poles: true, subsolar: true, libration: true,
@@ -634,6 +648,25 @@ function clampCenter() {
   state.mercY = 0;
 }
 
+// Vertical extent in units of the equatorial circumference. Longitude wraps.
+function flatHeightRatio(projection) {
+  return projection === 'mercator' ? mercatorPeriod() / (2 * Math.PI) : 0.5;
+}
+
+function atFittedHeight(projection) {
+  const fit = state.height / (worldSize().w * flatHeightRatio(projection));
+  // Shared links and saved views round the scale to three decimal places.
+  return Math.abs(state.scale - fit) <= 0.0005;
+}
+
+function fitFlatHeight(projection) {
+  const width = state.height / flatHeightRatio(projection);
+  state.zoom = clamp(Math.round(Math.log2(width / (2 * TILE))), MIN_ZOOM, MAX_ZOOM);
+  state.scale = width / worldSize().w;
+  state.centerLat = 0;
+  state.mercY = 0;
+}
+
 /** The equirectangular scale that shows the whole world in this canvas. */
 function viewScaleAtFit() {
   const world = worldSize();
@@ -650,17 +683,22 @@ function viewScaleAtFit() {
 function transferViewBetweenProjections(from, to) {
   const flat = (mode) => mode === 'equirect' || mode === 'mercator';
   if (from === to) return;
+  if (flat(from) && flat(to) && atFittedHeight(from)) {
+    fitFlatHeight(to);
+    return;
+  }
   if (flat(from) && to === 'globe') {
     state.globe.lon = state.centerLon;
     state.globe.lat = state.centerLat;
     const fit = viewScaleAtFit();
-    state.globe.zoom = clamp(state.scale / Math.max(fit, 1e-9), 0.25, 8);
+    state.globe.zoom = atFittedHeight(from) ? 1 : clamp(state.scale / Math.max(fit, 1e-9), 0.25, 8);
     return;
   }
   if (from === 'globe' && flat(to)) {
     state.centerLon = state.globe.lon;
     state.centerLat = state.globe.lat;
-    state.scale = clamp(viewScaleAtFit() * state.globe.zoom, 0.18, 16);
+    if (state.globe.zoom === 1 && state.globe.lat === 0) fitFlatHeight(to);
+    else state.scale = clamp(viewScaleAtFit() * state.globe.zoom, 0.18, 16);
   }
 }
 
@@ -682,15 +720,8 @@ function fitView() {
     scheduleViewSave();
     return;
   }
-  const small = Math.min(state.width / TILE, state.height / (TILE / 2));
-  state.zoom = clamp(Math.round(Math.log2(Math.max(1, small / 2))), MIN_ZOOM, 2);
-  const world = worldSize();
-  state.scale = Math.min(
-    state.width / world.w, state.height / world.h,
-  ) * 0.94;
   state.centerLon = 0;
-  state.centerLat = 0;
-  state.mercY = 0;
+  fitFlatHeight(state.projection);
   clampCenter();
   flushRender();
   scheduleFeatures();
@@ -726,6 +757,34 @@ function recenterAfterZoom(geo, pivot) {
     / world.w) * 360 - 180);
   state.centerLat = clamp(90 - ((point.y - (pivot.y - state.height / 2)
     / state.scale) / world.h) * 180, -90, 90);
+}
+
+// Use the raster the tile server actually samples. The original TIFF can
+// have more pixels than the loaded pyramid's finest level.
+function nativeMapWidth() {
+  const {dem, detail_dem: detail} = state.health || {};
+  if (detail?.km_per_px > 0) return Math.round(360 * KM_PER_DEGREE / detail.km_per_px);
+  return dem?.level0_shape?.[1] || (dem?.level0_km_per_pixel > 0
+    ? Math.round(360 * KM_PER_DEGREE / dem.level0_km_per_pixel) : 0);
+}
+
+function zoomToNative() {
+  const pixels = nativeMapWidth();
+  if (!pixels || state.projection === 'earth') return;
+  const width = pixels / state.dpr;
+  endInteraction();
+  if (isGlobeLike()) {
+    // At the centre of an orthographic disc, one radian spans one radius.
+    const unitRadius = globeRadius() / state.globe.zoom;
+    state.globe.zoom = clamp(width / (2 * Math.PI * unitRadius), 0.45, GLOBE_MAX_ZOOM);
+  } else {
+    state.zoom = clamp(Math.ceil(Math.log2(pixels / (2 * TILE))), MIN_ZOOM, MAX_ZOOM);
+    state.scale = width / worldSize().w;
+    scheduleViewSave();
+  }
+  clampCenter();
+  flushRender();
+  scheduleFeatures();
 }
 
 function zoomTo(nextZoom, anchor) {
@@ -782,6 +841,7 @@ function zoomBy(factor, anchor, defer) {
 /* ── canvas ─────────────────────────────────────────────────────────────── */
 
 function resizeCanvas() {
+  const followHeight = state.fitted && !isGlobeLike() && atFittedHeight(state.projection);
   const rect = stage.getBoundingClientRect();
   state.dpr = Math.min(2, window.devicePixelRatio || 1);
   state.width = Math.max(1, rect.width);
@@ -795,6 +855,7 @@ function resizeCanvas() {
     state.fitted = true;
     fitView();
   } else {
+    if (followHeight) fitFlatHeight(state.projection);
     clampCenter();
     render();
     // The globe's catalogue request is bounded by the visible cap, which the
@@ -1522,14 +1583,6 @@ function photoFeatureNames(entry) {
   return names;
 }
 
-function photoFeatureLabel(feature) {
-  const zh = String(feature.name_zh || '').trim();
-  const en = String(feature.name_en || '').trim();
-  if (state.language === 'en') return en || zh;
-  if (state.language === 'both' && zh && en && zh !== en) return `${zh}·${en}`;
-  return zh || en;
-}
-
 function photoHasFeature(entry, name) {
   if (!name) return false;
   const wanted = String(name).toLowerCase();
@@ -1579,7 +1632,7 @@ function updatePhotoFeatureOptions() {
       const name = feature.name_en || feature.name_zh;
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      names.push({ name, label: photoFeatureLabel(feature) });
+      names.push({ name, label: featureFullName(feature) });
     }
   }
   names.sort((left, right) => left.label.localeCompare(right.label, 'zh-Hans-CN'));
@@ -2702,7 +2755,7 @@ function wirePhotoLibrary() {
         return;
       }
       addPhotoFeatureFilter(feature.name_en || feature.name_zh);
-      setStatus(`照片筛选已加入：${featureName(feature)}`);
+      setStatus(`照片筛选已加入：${featureFullName(feature)}`);
     });
   }
   if ($('photo-directory')) {
@@ -2802,27 +2855,24 @@ function render() {
   if (state.marks.graticule) drawGraticule();
   drawLightingOverlay();
   drawFeatures();
-  if (state.family?.members) updateFeatureCount();
+  if (state.family?.members || state.searchTarget) updateFeatureCount();
   drawManualMarks();
   if (!state.fullscreen) drawMapMeasure();
   drawScaleBar();
   drawMapColorbar();
   if (overlayVisible()) scheduleOverlayRange();
-  const zoomLabel = $('zoom-label');
-  if (zoomLabel) {
-    // Magnification relative to the z0 tile grid: each zoom step doubles the
-    // number of map pixels on screen, so this is the factor a reader means by
-    // "how far in am I", not the raw tile-pixel scale.
-    const magnification = isGlobeLike()
-      ? state.globe.zoom
-      : state.scale * 2 ** (state.zoom + 1);
-    const text = `z${state.zoom} · ${magnification.toFixed(1)}×`;
-    zoomLabel.textContent = text;
-    zoomLabel.dataset.factor = magnification.toFixed(1) + '×';
-    // Both readouts describe the view, even if it zoomed without a pointer move.
-    $('fact-zoom').textContent = text;
-    $('fact-zoom').title = isGlobeLike() ? '球面放大倍数'
-      : `瓦片像素比例 ${state.scale.toFixed(2)}×`;
+  const globe = isGlobeLike();
+  const magnification = globe ? state.globe.zoom : state.scale * 2 ** (state.zoom + 1);
+  const factor = magnification.toFixed(1) + '×';
+  const level = globe ? '' : `z${state.zoom} · `;
+  const enabled = state.projection !== 'earth' && nativeMapWidth() > 0;
+  const axis = globe ? '，球面按中心计算' : state.projection === 'mercator' ? '，墨卡托按水平方向计算' : '';
+  for (const id of ['zoom-label', 'fact-zoom']) {
+    const [prefix, button] = $(id).children;
+    if (prefix.textContent !== level) prefix.textContent = level;
+    if (button.textContent !== factor) button.textContent = factor;
+    button.disabled = !enabled;
+    button.title = enabled ? `双击按底图原始像素显示（100%${axis}）` : '暂无可用底图';
   }
 }
 
@@ -3070,6 +3120,8 @@ async function refreshOverlayColorbar() {
       const oriented = state.overlayReverse ? 1 - fraction : fraction;
       return colors[Math.round(clamp(oriented + offset, 0, 1) * (colors.length - 1))];
     });
+    $('overlay-handle-min').style.backgroundColor = shifted[0];
+    $('overlay-handle-max').style.backgroundColor = shifted[shifted.length - 1];
     const gradient = `linear-gradient(90deg, ${shifted.join(', ')})`;
     const track = $('overlay-color-gradient');
     if (track) track.style.background = gradient;
@@ -3362,6 +3414,30 @@ function drawOverlayTiles() {
   ctx.restore();
 }
 
+// Enqueue a complete coarse view before any detail competes for the eight
+// request slots. The visible extent spans at most two tiles per axis at this
+// level (or the two z0 hemispheres). Reuse the same tone and illumination key.
+function requestBaseCoverage(world, x0, x1, y0, y1, query) {
+  const span = Math.max(x1 - x0 + 1, y1 - y0 + 1);
+  const depth = Math.min(state.zoom, Math.max(1, Math.ceil(Math.log2(span))));
+  const stride = 2 ** depth;
+  const cols = world.cols / stride;
+  let covered = true;
+  for (let y = Math.floor(y0 / stride); y <= Math.floor(y1 / stride); y++) {
+    for (let sx = Math.floor(x0 / stride); sx <= Math.floor(x1 / stride); sx++) {
+      const x = (sx % cols + cols) % cols;
+      let entry = tileEntry(state.zoom - depth, x, y, query);
+      if (entry.failed && depth < state.zoom) {
+        entry = tileEntry(0, Math.floor(x / (cols / 2)), 0, query);
+      }
+      if (!entry.ready && !entry.failed) covered = false;
+    }
+  }
+  return covered;
+}
+
+let firstBaseReady = false;
+
 function drawTiles() {
   const world = worldSize();
   const cam = camera();
@@ -3374,6 +3450,11 @@ function drawTiles() {
   const y0 = Math.max(0, Math.floor(top / TILE));
   const y1 = Math.min(world.rows - 1, Math.ceil(bottom / TILE) - 1);
   const query = tileQuery();
+  const covered = requestBaseCoverage(world, x0, x1, y0, y1, query);
+  // On a cold start present the preview as a whole. Subsequent pans keep
+  // drawing all cached intersections while the new area is being filled.
+  if (!firstBaseReady && !covered) return;
+  firstBaseReady = true;
   ctx.save();
   const brightness = Math.max(0.2, Math.min(3, Number(state.brightness) || 1));
   const dim = Math.max(0, 1 - brightness);
@@ -3407,24 +3488,7 @@ function drawTiles() {
         ctx.drawImage(entry.image, screenX, screenY, size + 1, size + 1);
         toneTile(screenX, screenY, size);
       } else {
-        const drew = drawAncestor(x, y, screenX, screenY, size);
-        if (drew) {
-          toneTile(screenX, screenY, size);
-        } else {
-          // No ancestor is cached yet: ask for one.  A dark square that fills
-          // in later reads as a block of different brightness next to its
-          // loaded neighbours; a coarse picture stretched over the hole reads
-          // as a picture being sharpened.
-          if (state.zoom > MIN_ZOOM) {
-            const parentCols = 2 ** state.zoom;
-            tileEntry(state.zoom - 1,
-              ((Math.floor(x / 2) % parentCols) + parentCols) % parentCols,
-              Math.floor(y / 2), query);
-          }
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(screenX, screenY, size, size);
-          toneTile(screenX, screenY, size);
-        }
+        if (drawAncestor(x, y, screenX, screenY, size)) toneTile(screenX, screenY, size);
       }
     }
   }
@@ -3631,16 +3695,118 @@ function drawLightingOverlay() {
   }
 }
 
+const moonOriginFields = ['illum', 'phase-angle', 'libration', 'dist', 'diam'];
+
+function updateMoonOrigin() {
+  if (!state.lighting) return;
+  const {phase = {}, moon = {}, sub_observer, sub_earth} = state.lighting;
+  const topo = state.moonOrigin === 'topo';
+  const lib = topo ? sub_observer : sub_earth;
+  const diameter = topo ? moon.angular_diameter_arcsec : moon.angular_diameter_geo_arcsec;
+  const fmt = (n, unit, digits = 2) => Number.isFinite(n) ? n.toFixed(digits) + unit : '—';
+  const values = {
+    illum: fmt(topo ? phase.illumination_percent_topo : phase.illumination_percent, '%'),
+    'phase-angle': fmt(topo ? phase.phase_angle_topo_deg : phase.phase_angle_deg, '°'),
+    libration: lib ? fmt(lib.lon, '°') + ' / ' + fmt(lib.lat, '°') : '—',
+    dist: fmt(topo ? moon.topo_distance_km : moon.distance_km, ' km', 0),
+    diam: Number.isFinite(diameter) ? `${fmt(diameter, '″', 1)}（${fmt(diameter / 60, '′')}）` : '—',
+  };
+  for (const field of moonOriginFields) {
+    const node = $('mi-map-' + field);
+    node.textContent = values[field];
+    node.dataset.origin = state.moonOrigin;
+    node.dataset.originMark = topo ? '站' : '地';
+    node.title = topo ? '站心 · 点击统一切换到地心' : '地心 · 点击统一切换到站心';
+  }
+}
+
+function wireMoonInfo() {
+  const pref = 'moon-readout-origin';
+  try {
+    if (window.localStorage.getItem(pref) === 'geo') state.moonOrigin = 'geo';
+  } catch {}
+  function switchOrigin() {
+    state.moonOrigin = state.moonOrigin === 'geo' ? 'topo' : 'geo';
+    try { window.localStorage.setItem(pref, state.moonOrigin); } catch {}
+    updateMoonOrigin();
+  }
+  for (const field of moonOriginFields) {
+    const node = $('mi-map-' + field);
+    node.tabIndex = 0;
+    node.setAttribute('role', 'button');
+    node.addEventListener('click', switchOrigin);
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      switchOrigin();
+    });
+  }
+  const pop = $('map-moon-settings');
+  const position = () => {
+    if (!pop.matches(':popover-open')) return;
+    // Leave the event times visible while the user compares conventions.
+    const rect = $('map-window-moon-head').getBoundingClientRect();
+    const left = rect.left - pop.offsetWidth - 6;
+    const right = rect.right + 6;
+    const beside = left >= 8 || right + pop.offsetWidth <= window.innerWidth - 8;
+    const x = left >= 8 ? left : beside ? right : rect.right - pop.offsetWidth;
+    pop.style.left = clamp(x, 8, window.innerWidth - pop.offsetWidth - 8) + 'px';
+    pop.style.top = clamp(beside ? rect.top : rect.bottom + 6, 8, window.innerHeight - pop.offsetHeight - 8) + 'px';
+  };
+  pop.addEventListener('toggle', position);
+  window.addEventListener('resize', position);
+  const limb = $('moon-rise-set-limb');
+  const syncDiameter = () => { $('moon-rise-set-diameter').disabled = limb.value === 'center'; };
+  syncDiameter();
+  for (const id of ['moon-rise-set-limb', 'moon-rise-set-diameter', 'moon-transit-definition', 'moon-rise-set-refraction']) {
+    $(id).addEventListener('change', () => {
+      syncDiameter();
+      applyLightingSoon(true);
+    });
+  }
+}
+
+function updateMoonEvents(events, when) {
+  const offset = lightZoneOffset() * 3600000;
+  const local = iso => {
+    const ms = Date.parse(iso) + offset;
+    if (!Number.isFinite(ms)) return '';
+    return new Date(Math.round(ms / 1000) * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  };
+  const today = local(when).slice(0, 10);
+  const rise = local(events.rise_utc).slice(0, 10);
+  for (const [field, iso] of [['rise', events.rise_utc], ['transit', events.transit_utc],
+    ['set', events.set_utc], ['nextrise', events.next_rise_utc]]) {
+    const node = $('mi-map-' + field);
+    const time = local(iso);
+    const date = time.slice(0, 10);
+    const nextDay = field === 'nextrise' && (date !== today || (rise && date !== rise));
+    node.textContent = time.slice(nextDay ? 5 : 11) || '—';
+    node.title = time;
+  }
+  const alt = events.transit_elevation_deg;
+  $('mi-map-transit-alt').textContent = Number.isFinite(alt) ? alt.toFixed(2) + '°' : '—';
+}
+
+let lightingSeq = 0;
 async function loadLighting() {
+  const seq = ++lightingSeq;
   const params = new URLSearchParams();
   const when = lightingWhen();
   if (when) params.set('when', when);
   params.set('lat', $('light-lat').value || '0');
   params.set('lon', $('light-lon').value || '0');
   params.set('height_m', $('light-height').value || '0');
+  params.set('limb', $('moon-rise-set-limb').value || 'upper_limb');
+  params.set('diameter', $('moon-rise-set-diameter').value || 'apparent');
+  params.set('transit', $('moon-transit-definition').value || 'meridian');
+  params.set('refraction', $('moon-rise-set-refraction').checked ? '1' : '0');
   const response = await fetch('/api/map/lighting?' + params.toString());
   if (!response.ok) throw new Error(await response.text());
-  state.lighting = await response.json();
+  const lighting = await response.json();
+  if (seq !== lightingSeq) return;
+  const previousLight = tileLightKey();
+  state.lighting = lighting;
   state.lightingOn = $('light-on').checked;
   if (state.projection === 'earth' && state.lighting.sub_earth) {
     // The Earth view is always centred on the current sub-Earth point; moving
@@ -3650,7 +3816,8 @@ async function loadLighting() {
   }
   const subsolar = state.lighting.subsolar;
   updateLightingKey();
-  clearTileCache(state.tiles);
+  // Clock or rise/set changes leave unlit tiles and in-flight requests valid.
+  if (previousLight !== tileLightKey()) clearTileCache(state.tiles);
   const phase = state.lighting.phase || {};
   const phaseName = state.language === 'en'
     ? (phase.name_en || phase.name_zh || '')
@@ -3660,16 +3827,12 @@ async function loadLighting() {
     if (node) node.textContent = text;
   };
   const moon = state.lighting.moon || {};
-  const subEarth = state.lighting.sub_earth || {};
+  updateMoonOrigin();
+  updateMoonEvents(lighting.rise_set || {}, lighting.when_utc);
   set('mi-map-phase', phaseName || '—');
-  set('mi-map-illum', `${Number(phase.illumination_percent || 0).toFixed(1)}%`);
-  set('mi-map-phase-angle', `${Number(phase.phase_angle_deg || 0).toFixed(2)}°`);
   set('mi-map-age', `${Number(phase.age_days || 0).toFixed(2)} d`);
-  set('mi-map-libration', `${Number(subEarth.lon || 0).toFixed(2)}° / ${Number(subEarth.lat || 0).toFixed(2)}°`);
   set('mi-map-subsolar', `${Number(subsolar.lon).toFixed(2)}° / ${Number(subsolar.lat).toFixed(2)}°`);
   set('mi-map-colong', `${Number(state.lighting.colongitude || 0).toFixed(2)}°`);
-  set('mi-map-dist', `${Number(moon.distance_km || 0).toFixed(0)} / ${Number(moon.topo_distance_km || 0).toFixed(0)} km`);
-  set('mi-map-diam', `${Number(moon.angular_diameter_arcsec || 0).toFixed(1)}″`);
   set('mi-map-alt', `${Number(moon.elevation_deg || 0).toFixed(2)}°`);
   set('mi-map-az', `${Number(moon.azimuth_deg || 0).toFixed(2)}°`);
   set('mi-map-ra', `${Number(moon.ra_hours || 0).toFixed(3)} h`);
@@ -3763,14 +3926,14 @@ function projectionSourceWindow() {
   return null;
 }
 
-function projectionTextureGrid() {
-  const bounds = projectionSourceWindow();
+function projectionTextureGrid(preview = false) {
+  const bounds = preview ? null : projectionSourceWindow();
   // At whole-globe scale match the visible equator's sampling density.
   // A small disc can use tens of tiles instead of loading two full z4 atlases.
   const worldZoom = state.projection === 'globe'
     ? clamp(Math.ceil(Math.log2(Math.max(1, Math.PI * globeRadius() / TILE))), 0, 4)
     : 4;
-  const z = bounds ? bounds.z : worldZoom;
+  const z = preview ? 1 : bounds ? bounds.z : worldZoom;
   const cols = 2 ** (z + 1);
   const rows = 2 ** z;
   const { x0, y0, x1, y1 } = bounds || { x0: 0, y0: 0, x1: cols - 1, y1: rows - 1 };
@@ -3928,7 +4091,14 @@ function paintGlobeBase(out, width, height, source, sourceWidth, sourceHeight,
 
 function drawProjectedBase() {
   const grid = projectionTextureGrid();
-  ensureProjectionTexture('baseTexture', grid, 'tile', tileQuery());
+  const query = tileQuery();
+  // Show a complete Mercator map after eight tiles. The final z4 atlas
+  // still uses the same grid and replaces the preview when ready.
+  if (state.projection === 'mercator' && !grid.bounds && !state.baseTexture.pixels) {
+    ensureProjectionTexture('baseTexture', projectionTextureGrid(true), 'tile', query);
+    if (!state.baseTexture.pixels) return;
+  }
+  ensureProjectionTexture('baseTexture', grid, 'tile', query);
   const visible = overlayVisible();
   if (visible) ensureProjectionTexture('overlayTexture', grid, 'overlay', '?' + overlayQuery());
   const base = state.baseTexture;
@@ -4283,6 +4453,30 @@ function globeFeatureBounds() {
   return { west: westOut, east: eastOut, south: southOut, north: northOut };
 }
 
+// Crater labels, circular rims, hit testing and search share a display centre.
+// Keep the catalogue coordinates intact for readouts and measurements.
+function labelPosition(feature) {
+  return feature.class === 'crater' && feature.label_center ? feature.label_center : feature;
+}
+
+// Same area per candidate as Static, Lite and Pages. Use CSS pixels so that
+// a high-DPI screen does not multiply the number of names.
+function autoLabelDensity() {
+  const slider = $('label-density');
+  if (!slider || !state.autoDensity) return;
+  const width = worldSize().w * state.scale;
+  const area = isGlobeLike()
+    ? Math.min(state.width * state.height, Math.PI * globeRadius() ** 2)
+    : Math.min(width, state.width) * Math.min(width * flatHeightRatio(state.projection), state.height);
+  const percent = clamp(Math.round(area / 65 / Math.max(1, state.features.length)), 1, 100);
+  for (const layer of state.layers?.layers || []) {
+    if (layer.type === 'features') state.density[layer.id] = percent / 100;
+  }
+  slider.value = String(percent / 100);
+  $('density-value').textContent = percent + '%';
+  paintRange(slider);
+}
+
 function scheduleFeatures() {
   if (state.featureTimer) clearTimeout(state.featureTimer);
   state.featureTimer = setTimeout(refreshFeatures, 180);
@@ -4335,7 +4529,7 @@ async function refreshFeatures() {
     }
   }
   // An emphasized class asks for the whole family, so the request has to use
-  // the wide limit and drop the per-zoom size floor even at 50% density.
+  // the wide limit and drop the per-zoom size floor even at low density.
   const max = densityIsMax() || state.emphasis.size > 0;
   const query = new URLSearchParams({
     west: String(west), east: String(east),
@@ -4356,6 +4550,7 @@ async function refreshFeatures() {
     const payload = await response.json();
     if (seq !== state.featureSeq) return;
     state.features = payload.features || [];
+    autoLabelDensity();
     state.featureTotal = Number(payload.total) || state.features.length;
     // The outline file is a download, not a build product: a checkout without
     // it still runs the map, just with the switch disabled.
@@ -4384,9 +4579,10 @@ async function refreshFeatures() {
 }
 
 function featurePixels(feature) {
-  const screen = lonlatToScreen(feature.lon, feature.lat);
+  const centre = labelPosition(feature);
+  const screen = lonlatToScreen(centre.lon, centre.lat);
   const world = worldSize();
-  const kmPerPixel = (KM_PER_DEGREE * Math.cos(feature.lat * Math.PI / 180))
+  const kmPerPixel = (KM_PER_DEGREE * Math.cos(centre.lat * Math.PI / 180))
     / ((world.w / 360) * state.scale);
   const diameter = Math.max(0, Number(feature.diameter_km) || 0);
   const diameterPx = isGlobeLike() ? (diameter / 3474.8) * globeRadius() * 2
@@ -4411,7 +4607,7 @@ function insideScreen(point, margin) {
 
 /** Does any part of a feature's outline cross the view?
  *
- * The marker is the catalogue centre, and at high magnification a long rille's
+ * The marker is the label centre, and at high magnification a long rille's
  * centre is often outside the frame while the rille itself runs right through
  * it.  Filtering on the centre alone is why some rilles vanished exactly when
  * the reader zoomed in to look at them.
@@ -4429,8 +4625,10 @@ function outlineOnScreen(feature, margin) {
 function visibleOutlineAnchor(feature, margin) {
   const outline = feature && feature.outline;
   // A circular rim can enter a close-up even when the crater centre is outside.
-  const segments = isRelated(feature) && (!outline || outline.kind === 'circle')
-    ? featureRimSegments(feature)?.segments
+  const circular = (outline?.kind === 'circle' && feature.label_center)
+    || (isRelated(feature) && (!outline || outline.kind === 'circle'));
+  const segments = circular
+    ? featureRimSegments(feature, Number(outline?.radius_km) * 2 || feature.diameter_km)?.segments
     : outline && projectOutlineSegments(outline, true);
   if (!segments) return null;
   const middleX = state.width / 2;
@@ -4493,7 +4691,13 @@ function displayFeatures() {
   return state.family.members.concat(state.features.filter(feature => !isRelated(feature)));
 }
 
+function isSearchTarget(feature) {
+  return feature === state.searchTarget ||
+    (feature.id != null && feature.id === state.searchTarget?.id);
+}
+
 function emphasisRank(feature) {
+  if (isSearchTarget(feature)) return 3;
   if (isRelated(feature)) return 2;
   return state.emphasis.has(feature.class) ? 1 : 0;
 }
@@ -4586,7 +4790,7 @@ function labelFontFor(feature) {
 /** Put the label layer and the class switches back to their first-paint state.
  *
  * The page starts with 轮廓, 文字跟随轮廓 and 月海使用圆形轮廓 on, every
- * ordinary class on except the atlas lists, and 50% density.  Resetting to
+ * ordinary class on except the atlas lists, and adaptive density. Resetting to
  * anything else would be a different page from the one just opened.
  */
 function resetLabelSettings() {
@@ -4611,7 +4815,7 @@ function resetLabelSettings() {
   state.avoidOverlap = true;
   state.outlines = true;
   state.craterOnlyOutlines = false;
-  $('crater-only-outlines').setAttribute('aria-pressed', 'false');
+  $('crater-only-outlines').checked = false;
   state.textFollow = true;
   state.roundOutlines = true;
   state.linearOutlines = true;
@@ -4644,16 +4848,8 @@ function resetLabelSettings() {
     $('label-satellite').setAttribute('aria-pressed', 'true');
     $('label-satellite').textContent = 'A';
   }
-  const density = $('label-density');
-  if (density) {
-    density.value = '0.5';
-    paintRange(density);
-  }
-  if ($('density-value')) $('density-value').textContent = '50%';
-  for (const layer of (state.layers && state.layers.layers) || []) {
-    if (layer.type !== 'features') continue;
-    state.density[layer.id] = 0.5;
-  }
+  state.autoDensity = true;
+  autoLabelDensity();
   state.emphasis.clear();
   for (const input of document.querySelectorAll('#label-classes input')) {
     const key = input.dataset.layer;
@@ -4677,29 +4873,36 @@ function resetLabelSettings() {
 let labelPlacements = null;
 let selectionOnlyLayout = false;
 
+function visibleFeatureItem(feature, related = isRelated(feature)) {
+  // Even a tier-zero search result reserves its box before other captions.
+  const tier = isSearchTarget(feature) ? 1 : labelTier(feature);
+  const pixels = featurePixels(feature);
+  const centreVisible = pixels.screen.visible !== false && insideScreen(pixels.screen, 0);
+  const anchor = centreVisible ? null : visibleOutlineAnchor(feature, related ? 0 : 30);
+  if (!centreVisible && !anchor) return null;
+  return {
+    feature, ...pixels, tier, anchor,
+    partial: !centreVisible && !!anchor,
+    rank: emphasisRank(feature), related,
+  };
+}
+
 function drawFeatures() {
   state.labelHits = [];
   const reuse = selectionOnlyLayout && Array.isArray(labelPlacements);
   selectionOnlyLayout = false;
   const classes = new Set(activeFeatureClasses());
-  if ((!state.labels || !classes.size) && !state.family?.members) return;
+  const ordinaryVisible = state.labels && classes.size;
+  if (!ordinaryVisible && !state.family?.members && !state.searchTarget) return;
   const visible = [];
-  for (const feature of displayFeatures()) {
-    const rank = emphasisRank(feature);
-    const related = rank === 2;
+  const candidates = ordinaryVisible || state.family?.members ? displayFeatures() : [];
+  for (const feature of candidates) {
+    const related = isRelated(feature);
     if (!related && (!classes.has(feature.class)
         || (!state.satellites && satelliteLetter(feature))
         || Number(state.density[feature.class] ?? 1) <= 0)) continue;
-    const tier = labelTier(feature);
-    const pixels = featurePixels(feature);
-    const centreVisible = pixels.screen.visible !== false && insideScreen(pixels.screen, 0);
-    const anchor = centreVisible ? null : visibleOutlineAnchor(feature, related ? 0 : 30);
-    if (!centreVisible && !anchor) continue;
-    visible.push({
-      feature, ...pixels, tier, anchor,
-      partial: !centreVisible && !!anchor,
-      rank, related,
-    });
+    const item = visibleFeatureItem(feature, related);
+    if (item) visible.push(item);
   }
   const ordinary = state.family?.members ? visible.filter(item => !item.related) : visible;
   const keep = densityGateSet(ordinary.map(item => item.feature));
@@ -4708,6 +4911,12 @@ function drawFeatures() {
   const majorDiameter = Math.min(state.width, state.height) / 3;
   const items = visible.filter(item => item.related || densityPasses(item.feature, keep,
     Boolean(item.feature.outline) && item.diameterPx >= majorDiameter));
+  // A search result can be absent from the viewport response at low zoom.
+  // Prefer its geometry when available, without changing the ordinary density quota.
+  if (state.searchTarget && !items.some(item => isSearchTarget(item.feature))) {
+    const target = visibleFeatureItem(state.features.find(isSearchTarget) || state.searchTarget);
+    if (target) items.push(target);
+  }
   // Emphasized classes are painted last so their markers sit above every
   // ordinary class; within each group the old tier/size order is unchanged.
   const markerItems = [...items].sort((left, right) =>
@@ -4790,11 +4999,12 @@ function drawFeatures() {
 }
 
 /** The true-diameter circle on the sphere, projected for this map view. */
-function featureRimSegments(feature) {
-  const diameter = Number(feature.diameter_km) || 0;
+function featureRimSegments(feature, diameterKm = feature.diameter_km) {
+  const diameter = Number(diameterKm) || 0;
   if (!(diameter > 0)) return null;
   const angular = (0.5 * diameter) / 1737.4;
-  const centre = unitVector(feature.lon, feature.lat);
+  const position = labelPosition(feature);
+  const centre = unitVector(position.lon, position.lat);
   const helper = Math.abs(centre[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   const e1raw = [
     centre[1] * helper[2] - centre[2] * helper[1],
@@ -4815,15 +5025,15 @@ function featureRimSegments(feature) {
   // the rim is then built in unwrapped longitude, so it stays one continuous
   // ring; the half outside the canvas is simply clipped, never mirrored to the
   // other edge as a second half-ring.
-  let lon0 = feature.lon;
+  let lon0 = position.lon;
   if (!globe) {
     // Match the copy the marker and caption use: lonlatToScreen wraps +180
     // to −180, while the raw projection does not.  Pick the raw longitude
     // whose centre lands on that same side of the picture.
-    const centreScreen = lonlatToScreen(feature.lon, feature.lat);
+    const centreScreen = lonlatToScreen(position.lon, position.lat);
     let best = Infinity;
-    for (const candidate of [feature.lon - 360, feature.lon, feature.lon + 360]) {
-      const point = lonlatToScreenRaw(candidate, feature.lat);
+    for (const candidate of [position.lon - 360, position.lon, position.lon + 360]) {
+      const point = lonlatToScreenRaw(candidate, position.lat);
       const distance = Math.abs(point.x - centreScreen.x);
       if (distance < best) {
         best = distance;
@@ -4960,9 +5170,7 @@ function drawFeatureOutline(item) {
     if (!(radiusKm > 0)) return false;
     const apparent = item.kmPerPixel > 0 ? (radiusKm * 2) / item.kmPerPixel : 0;
     if (!item.related && apparent < 2.4) return false;
-    const rim = featureRimSegments({
-      lon: feature.lon, lat: feature.lat, diameter_km: radiusKm * 2,
-    });
+    const rim = featureRimSegments(feature, radiusKm * 2);
     if (!rim) return false;
     segments = rim.segments;
   } else {
@@ -5639,6 +5847,16 @@ function placeFeatureLabel(item, occupied, force = false) {
 }
 
 function featureAt(sx, sy) {
+  // The temporary caption remains clickable when its ordinary layer is off.
+  if (state.searchTarget) {
+    const hit = state.labelHits.find(h => isSearchTarget(h.feature));
+    if (hit) {
+      if (sx >= hit.left - 2 && sx <= hit.right + 2 &&
+          sy >= hit.top - 2 && sy <= hit.bottom + 2) return hit.feature;
+      const {screen} = featurePixels(hit.feature);
+      if (screen.visible !== false && Math.hypot(screen.x - sx, screen.y - sy) <= 8) return hit.feature;
+    }
+  }
   const classes = new Set(activeFeatureClasses());
   if ((!state.labels || !classes.size) && !state.family?.members) return null;
   const keep = densityGateSet();
@@ -6568,8 +6786,23 @@ async function toggleFamily() {
   render();
 }
 
+// Search is the only selection that changes which captions participate in layout.
+function selectSearchResult(feature) {
+  state.searchTarget = feature;
+  labelPlacements = null;
+  selectFeature(feature);
+}
+
+function clearSearchTarget() {
+  if (!state.searchTarget) return;
+  state.searchTarget = null;
+  labelPlacements = null;
+  updateFeatureCount();
+}
+
 function selectFeature(feature) {
   state.selectedMark = null;
+  if (!feature || !isSearchTarget(feature)) clearSearchTarget();
   state.selected = feature;
   if (state.family && state.family.id !== feature?.family_id) clearFamily();
   else syncFamilyButton();
@@ -6581,7 +6814,7 @@ function selectFeature(feature) {
     panel.className = 'selection-info';
     panel.innerHTML = '';
     const title = document.createElement('h3');
-    title.textContent = featureName(feature);
+    title.textContent = featureFullName(feature);
     const cls = document.createElement('div');
     cls.className = 'class';
     const layer = (state.layers && state.layers.layers || [])
@@ -6665,18 +6898,19 @@ function selectFeature(feature) {
 }
 
 function focusFeature(feature) {
+  const centre = labelPosition(feature);
   state.zoom = Math.max(4, state.zoom);
   state.scale = 1.2;
-  state.centerLon = feature.lon;
-  state.centerLat = feature.lat;
+  state.centerLon = centre.lon;
+  state.centerLat = centre.lat;
   if (isGlobeLike()) {
-    state.globe.lon = feature.lon;
-    state.globe.lat = feature.lat;
+    state.globe.lon = centre.lon;
+    state.globe.lat = centre.lat;
     state.globe.zoom = Math.max(1.4, state.globe.zoom);
     clampEarthPan();
   }
   clampCenter();
-  selectFeature(feature);
+  selectSearchResult(feature);
   render();
   scheduleFeatures();
   scheduleViewSave();
@@ -6688,6 +6922,10 @@ function updateFeatureCount() {
     if (state.family?.members) {
       const count = state.labelHits.filter(hit => isRelated(hit.feature)).length;
       el.textContent = `${state.labelHits.length} 个名称 · ${count} 个同组名称`;
+      return;
+    }
+    if (state.searchTarget && state.labelHits.some(hit => isSearchTarget(hit.feature))) {
+      el.textContent = `${state.labelHits.length} 个名称`;
       return;
     }
     el.textContent = state.featureTotal
@@ -6949,7 +7187,7 @@ function updateLayerHint() {
 function refreshCraterCaptions() {
   if (state.selected) {
     const title = $('selection-info').querySelector('h3');
-    if (title) title.textContent = featureName(state.selected);
+    if (title) title.textContent = featureFullName(state.selected);
   }
   render();
 }
@@ -7107,6 +7345,10 @@ async function runSearch(event) {
 const MANUAL_COLOUR = '#ff5a52';
 const MANUAL_LIMIT = 10;
 
+function markStrokeWidth(mark) {
+  return mark.strokeWidth ?? Math.min(6, Math.max(1.4, Math.round((mark.size || labelFontPx()) * 2.2) / 10));
+}
+
 function drawManualMarks() {
   state.manualLayout = [];
   if (!state.labels || !state.manualMarks.length) return;
@@ -7125,7 +7367,8 @@ function drawManualMarks() {
     const width = Math.max(fontPx * 1.4, ctx.measureText(mark.text).width) + 7;
     const height = fontPx * 1.35;
     let labelX = point.x + radius + 5;
-    if (labelX + width > state.width - 2) {
+    const drag = state.manualDrag?.id === mark.id ? state.manualDrag : null;
+    if (drag ? drag.leftSide : labelX + width > state.width - 2) {
       labelX = point.x - radius - 5 - width;
     }
     labelX = Math.max(2, Math.min(state.width - width - 2, labelX));
@@ -7150,9 +7393,13 @@ function drawManualMarks() {
       ctx.strokeStyle = state.markerStroke || '#030509';
       ctx.stroke();
     }
-    ctx.lineWidth = Math.max(1.4, fontPx * 0.22);
-    ctx.strokeStyle = 'rgba(12, 14, 20, .9)';
-    ctx.strokeText(mark.text, labelX + 3, labelY + height / 2);
+    const stroke = markStrokeWidth(mark);
+    if (stroke > 0) {
+      ctx.lineWidth = stroke;
+      ctx.strokeStyle = mark.stroke || '#0c0e14';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(mark.text, labelX + 3, labelY + height / 2);
+    }
     ctx.fillStyle = mark.color || MANUAL_COLOUR;
     ctx.fillText(mark.text, labelX + 3, labelY + height / 2);
     state.manualLayout.push({
@@ -7161,6 +7408,11 @@ function drawManualMarks() {
     });
   }
   ctx.restore();
+}
+
+function onMarkText(item, x, y) {
+  return x >= item.left && x <= item.right && y >= item.top - 2 && y <= item.bottom + 2
+    && Math.hypot(x - item.x, y - item.y) > item.radius + 4;
 }
 
 function manualAt(sx, sy) {
@@ -7204,8 +7456,11 @@ function addManualMarkAt(geo) {
 function updateManualCount() {
   const button = $('manual-clear');
   const count = state.manualMarks.length;
-  button.disabled = !count;
-  button.title = `清空手动标记（${count}/${MANUAL_LIMIT}） · Shift + 点击添加，拖动移动，双击编辑`;
+  const clear = $('manual-clear-right');
+  clear.hidden = !count;
+  clear.disabled = button.disabled = !count;
+  clear.title = `清除全部手动标记（${count}）`;
+  button.title = `清空手动标记（${count}/${MANUAL_LIMIT}） · Shift + 点击添加，拖动文字移动，双击编辑`;
 }
 
 function clearManualMarks() {
@@ -7223,23 +7478,27 @@ function clearManualMarks() {
 }
 
 function selectManualMark(mark) {
+  clearSearchTarget();
   state.selected = null;
   clearFamily();
-  setMapDisclosure($('map-window-info-fold'), true);
-  state.selectedMark = mark;
   setRightTab('selection');
+  state.selectedMark = mark;
   const panel = $('selection-info');
   panel.className = 'selection-info';
   panel.innerHTML = '';
   const name = document.createElement('h3');
   name.textContent = mark.text;
-  panel.appendChild(name);
+  const heading = document.createElement('div');
+  heading.className = 'mark-heading';
+  heading.appendChild(name);
+  panel.appendChild(heading);
   const facts = document.createElement('dl');
   for (const [label, value] of [
     ['类型', '手动标记'], ['坐标', formatCoord(mark.lon, mark.lat)],
     ['字体', ({serif: '衬线', monospace: '等宽'})[mark.face] || '无衬线'],
     ['字号', (mark.size ? mark.size + ' px' : '自动') + (mark.bold ? ' · 粗体' : '')],
     ['颜色', mark.color || MANUAL_COLOUR],
+    ['描边', markStrokeWidth(mark) ? `${mark.stroke || '#0c0e14'} · ${markStrokeWidth(mark)} px` : '关闭'],
   ]) {
     const dt = document.createElement('dt'), dd = document.createElement('dd');
     dt.textContent = label;
@@ -7252,7 +7511,7 @@ function selectManualMark(mark) {
   edit.type = 'button';
   edit.textContent = '编辑标记';
   edit.addEventListener('click', () => editManualMark(mark));
-  panel.appendChild(edit);
+  heading.appendChild(edit);
   render();
 }
 
@@ -7263,6 +7522,8 @@ function editManualMark(mark) {
   $('mark-size').value = mark.size || '';
   $('mark-color').value = mark.color || MANUAL_COLOUR;
   $('mark-bold').checked = !!mark.bold;
+  $('mark-stroke').value = mark.stroke || '#0c0e14';
+  $('mark-stroke-width').value = markStrokeWidth(mark);
   $('mark-editor').showModal();
   $('mark-text').select();
 }
@@ -7280,6 +7541,7 @@ function wireMarkEditor() {
     Object.assign(mark, {
       text, size: Number($('mark-size').value), face: $('mark-face').value,
       color: $('mark-color').value, bold: $('mark-bold').checked,
+      stroke: $('mark-stroke').value, strokeWidth: $('mark-stroke-width').valueAsNumber,
     });
     $('mark-editor').close();
     selectManualMark(mark);
@@ -7383,10 +7645,17 @@ stage.addEventListener('pointerdown', (event) => {
   }
   const manual = manualAt(point.x, point.y);
   if (manual) {
-    beginInteraction();
     selectManualMark(manual.mark);
-    state.manualDrag = { id: manual.mark.id, x: point.x, y: point.y };
-    stage.setPointerCapture(event.pointerId);
+    hideTooltip();
+    if (onMarkText(manual, point.x, point.y)) {
+      beginInteraction();
+      state.manualDrag = {
+        id: manual.mark.id, pointerId: event.pointerId, x: point.x, y: point.y,
+        dx: manual.x - point.x, dy: manual.y - point.y, leftSide: manual.left < manual.x,
+      };
+      stage.style.cursor = 'grabbing';
+      stage.setPointerCapture(event.pointerId);
+    }
     setStatus(`${manual.mark.text}：${formatCoord(manual.mark.lon, manual.mark.lat)}`);
     event.preventDefault();
     return;
@@ -7468,14 +7737,17 @@ stage.addEventListener('pointermove', (event) => {
   }
   if (state.manualDrag) {
     const drag = state.manualDrag;
+    if (drag.pointerId !== event.pointerId) return;
     if (!drag.moved && Math.hypot(point.x - drag.x, point.y - drag.y) < 3) return;
     drag.moved = true;
-    if (geo) {
-      const mark = state.manualMarks.find((item) => item.id === state.manualDrag.id);
+    const anchor = {x: point.x + drag.dx, y: point.y + drag.dy};
+    const location = screenToLonLat(anchor.x, anchor.y);
+    if (location && insideScreen(anchor, 0)) {
+      const mark = state.manualMarks.find((item) => item.id === drag.id);
       if (mark) {
-        mark.lon = geo.lon;
-        mark.lat = geo.lat;
-        updatePositionReadout(geo.lon, geo.lat, point);
+        mark.lon = location.lon;
+        mark.lat = location.lat;
+        updatePositionReadout(location.lon, location.lat, anchor);
         renderSoon();
         setStatus(`${mark.text}：${formatCoord(mark.lon, mark.lat)}`);
       }
@@ -7484,6 +7756,13 @@ stage.addEventListener('pointermove', (event) => {
     return;
   }
   if (geo) updatePositionReadout(geo.lon, geo.lat, point);
+  const manual = !state.fullscreen && manualAt(point.x, point.y);
+  if (manual) {
+    state.hover = null;
+    stage.style.cursor = onMarkText(manual, point.x, point.y) ? 'grab' : 'pointer';
+    hideTooltip();
+    return;
+  }
   const hit = featureAt(point.x, point.y);
   state.hover = hit;
   if (hit) {
@@ -7515,6 +7794,8 @@ function endDrag(event) {
     return;
   }
   if (state.manualDrag) {
+    if (event?.pointerId != null && state.manualDrag.pointerId !== event.pointerId) return;
+    stage.style.cursor = '';
     const moved = state.manualDrag.moved;
     state.manualDrag = null;
     if (moved && state.selectedMark) selectManualMark(state.selectedMark);
@@ -7564,7 +7845,7 @@ stage.addEventListener('dblclick', (event) => {
   }
   const feature = featureAt(point.x, point.y);
   if (!feature) return;
-  const text = `${featureName(feature)}　${formatCoord(feature.lon, feature.lat)}`;
+  const text = `${featureFullName(feature)}　${formatCoord(feature.lon, feature.lat)}`;
   if (!navigator.clipboard || !navigator.clipboard.writeText) {
     setStatus('剪贴板不可用', 'error');
     return;
@@ -7587,7 +7868,7 @@ function showTooltip(feature, point) {
   if (!box) return;
   box.innerHTML = '';
   const title = document.createElement('b');
-  title.textContent = featureName(feature);
+  title.textContent = featureFullName(feature);
   const detail = document.createElement('small');
   detail.textContent = `${feature.class} · ${formatKm(feature.diameter_km)} · `
     + formatCoord(feature.lon, feature.lat);
@@ -8181,7 +8462,49 @@ function paintRange(input) {
   input.style.setProperty('--ui-range', (100 * fraction).toFixed(2) + '%');
 }
 
+// Touch browsers can leave :hover on a button until the next tap, even on hybrid devices.
+function wireMapToolbar(zoomButtons) {
+  for (const button of [$('map-measure'), $('map-scale-toggle'), ...zoomButtons]) {
+    button.addEventListener('pointerenter', event => {
+      button.dataset.pointer = event.pointerType;
+    });
+  }
+  for (const button of zoomButtons) {
+    // Include the level and padding so the entire readout is a touch target.
+    const readout = button.parentElement;
+    let start, previous, touch = false;
+    const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const cancel = () => { start = previous = null; };
+    readout.addEventListener('pointerdown', event => {
+      touch = event.pointerType === 'touch';
+      if (!touch || !event.isPrimary || button.disabled) return cancel();
+      start = event;
+    });
+    readout.addEventListener('pointercancel', cancel);
+    readout.addEventListener('pointermove', event => {
+      if (start && distance(event, start) > 12) cancel();
+    });
+    readout.addEventListener('pointerup', event => {
+      if (!start || start.pointerId !== event.pointerId || button.disabled ||
+          event.timeStamp - start.timeStamp > 350 || distance(event, start) > 12) return cancel();
+      start = null;
+      if (previous && event.timeStamp - previous.timeStamp <= 350 && distance(event, previous) <= 24) {
+        previous = null;
+        zoomToNative();
+      } else {
+        previous = event;
+      }
+    });
+    // Chromium can also synthesize dblclick for the same two taps. WebKit may emit none.
+    button.addEventListener('dblclick', () => { if (!touch) zoomToNative(); });
+    button.addEventListener('click', event => {
+      if (event.detail === 0 && !event.pointerType) zoomToNative();
+    });
+  }
+}
+
 function wire() {
+  wireMoonInfo();
   const zoomCommand = (factor, immediate) => {
     if (immediate) {
       // A single click can afford one sharp repaint; the reduced-resolution
@@ -8196,9 +8519,11 @@ function wire() {
   };
   $('zoom-in').addEventListener('click', () => zoomCommand(1.6, true));
   $('zoom-out').addEventListener('click', () => zoomCommand(1 / 1.6, true));
+  wireMapToolbar([$('zoom-factor'), $('fact-zoom-factor')]);
   $('fit').addEventListener('click', fitView);
   if ($('manual-clear')) {
     $('manual-clear').addEventListener('click', clearManualMarks);
+    $('manual-clear-right').addEventListener('click', clearManualMarks);
   }
   updateManualCount();
   if ($('map-fullscreen')) {
@@ -8259,6 +8584,7 @@ function wire() {
     const density = $('label-density');
     const MAX_VALUE = 4;
     const applyDensity = () => {
+      state.autoDensity = false;
       const value = Number(density.value);
       const max = value >= 3.5;
       const wasMax = densityIsMax();
@@ -8313,7 +8639,7 @@ function wire() {
       density.value = '1';
       applyDensity();
     });
-    applyDensity();
+    paintRange(density);
   }
   $('name-language').addEventListener('change', (event) => {
     const wanted = event.target.value;
@@ -8383,9 +8709,8 @@ function wire() {
   if ($('map-label-reset')) {
     $('map-label-reset').addEventListener('click', () => { resetLabelSettings(); });
   }
-  $('crater-only-outlines').addEventListener('click', () => {
-    state.craterOnlyOutlines = !state.craterOnlyOutlines;
-    $('crater-only-outlines').setAttribute('aria-pressed', String(state.craterOnlyOutlines));
+  $('crater-only-outlines').addEventListener('change', () => {
+    state.craterOnlyOutlines = $('crater-only-outlines').checked;
     render();
   });
   $('overlay-toggle').addEventListener('click', () => {
@@ -8395,7 +8720,7 @@ function wire() {
     state.overlayRangeKey = '';
     if (!state.overlayOn) state.overlayTexture = {};
     updateOverlayAvailability();
-    setMapDisclosure($('map-window-overlay-fold'), state.overlayOn);
+    if (state.overlayOn) setMapDisclosure($('map-window-overlay-fold'), true);
     render();
   });
   for (const [id, key] of [['overlay-contours', 'overlayContours'], ['overlay-colors', 'overlayColors']]) {
@@ -8671,10 +8996,13 @@ function wire() {
       render();
     };
     brightness.addEventListener('input', applyBrightness);
-    brightness.addEventListener('dblclick', () => {
+    const resetBrightness = () => {
       brightness.value = '1';
+      paintRange(brightness);
       applyBrightness();
-    });
+    };
+    brightness.addEventListener('dblclick', resetBrightness);
+    $('base-brightness-reset').addEventListener('click', resetBrightness);
   }
   if ($('surface-texture')) {
     $('surface-texture').addEventListener('change', (event) => {

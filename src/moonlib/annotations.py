@@ -66,6 +66,7 @@ __all__ = [
     "marker_radius_px",
     "outline_exit_distance",
     "annotation_catalogue",
+    "label_center_fields",
     "FrameProjection",
     "disk_frame",
     "region_frame",
@@ -184,7 +185,7 @@ CLASS_LABELS: Dict[str, Tuple[str, str]] = {
     "impact": ("撞击闪光", "NELIOTA impact"),
     "albedo": ("反照率特征", "Albedo feature"),
     "lunar100": ("Lunar 100", "The Lunar 100"),
-    "libration": ("天平动目标", "Libration target"),
+    "libration": ("极端天平动目标", "Extreme libration target"),
     "other": ("其他", "Other"),
 }
 
@@ -1309,6 +1310,14 @@ def rim_anchor(
     return _polygon_centroid(outline)
 
 
+def label_center_fields(centre: Optional[Tuple[float, float]]) -> Dict[str, Dict[str, float]]:
+    """Expose the same optional display position in search results and projected labels."""
+    if centre is None:
+        return {}
+    lon, lat = centre
+    return {"label_center": {"lon": lon, "lat": lat}}
+
+
 @dataclass(frozen=True)
 class Annotation:
     """One named feature inside a frame, with its marker and its label box."""
@@ -1362,6 +1371,9 @@ class Annotation:
     #: Source line parts projected separately, including detached branches.
     outline_paths: Optional[Tuple[Tuple[Tuple[float, float], ...], ...]] = None
 
+    # Ground position used for projection, including locked animation frames.
+    label_center: Optional[Tuple[float, float]] = None
+
     @property
     def labelled(self) -> bool:
         return self.label_x is not None
@@ -1374,6 +1386,7 @@ class Annotation:
             "class": self.feature_class,
             "lat_deg": self.lat_deg,
             "lon_deg": self.lon_deg,
+            **label_center_fields(self.label_center),
             "diameter_km": self.diameter_km,
             "x": round(self.x, 2),
             "y": round(self.y, 2),
@@ -1511,6 +1524,17 @@ def estimate_text_width(text: str, font_px: float) -> float:
     return total * float(font_px)
 
 
+def display_chinese_name(feature: SurfaceFeature) -> str:
+    """Preserve the parent brackets and only the satellite's final 坑."""
+    name = feature.name_zh or ""
+    if not name.startswith("[") or feature_class(feature.kind, feature.diameter_km) != "crater":
+        return name
+    match = re.fullmatch(r"\[([^\]]+)坑\]\s*([A-Z]{1,2})坑", name.strip())
+    if match and feature.name_en.rstrip().endswith(" " + match[2]):
+        return f"[{match[1]}] {match[2]}坑"
+    return name
+
+
 def _crater_caption(text: str, name_en: str = "") -> str:
     """Normalize 坑A, A坑 and bare A/KA without changing the catalogue."""
     name = text.strip().removesuffix("坑").rstrip()
@@ -1593,7 +1617,7 @@ def _display_label(feature: SurfaceFeature, language: str,
     the 坑 back on every crater, including lettered satellites and the crater
     targets of the libration list.  ``False`` keeps the bare name.
     """
-    chinese, english = feature.name_zh, feature.name_en
+    chinese, english = display_chinese_name(feature), feature.name_en
     number = int(feature.lunar100 or 0)
     # The Lunar 100 is an English observing list; its numbers and names are the
     # published table's, so it is never translated on the picture even when the
@@ -1903,11 +1927,12 @@ def plan_annotations(
                 continue
             if math.isfinite(dx) and math.isfinite(dy):
                 preferred_offsets[str(name)] = (dx, dy)
-    projected = frame.project(
-        [feature.lat_deg for feature in features],
-        [feature.lon_deg for feature in features],
-        elevation_km,
-    )
+    # One set of ground coordinates drives culling, DEM samples, labels and rims.
+    centres = [feature.label_center or (feature.lon_deg, feature.lat_deg)
+               for feature in features]
+    longitude = np.array([lon for lon, lat in centres], dtype=np.float64)
+    latitude = np.array([lat for lon, lat in centres], dtype=np.float64)
+    projected = frame.project(latitude, longitude, elevation_km)
     x = np.asarray(projected["x"], dtype=np.float64)
     y = np.asarray(projected["y"], dtype=np.float64)
     facing = np.asarray(projected["facing"])
@@ -1932,8 +1957,6 @@ def plan_annotations(
         # on that average pulled the label away from the middle of the patch
         # near the limb -- the correction helped the craters and hurt exactly
         # the large landforms this page shows most of.
-        latitude = np.array([feature.lat_deg for feature in features], dtype=np.float64)
-        longitude = np.array([feature.lon_deg for feature in features], dtype=np.float64)
         liftable = np.array([
             feature_class(feature.kind, feature.diameter_km) in _TERRAIN_LIFT_CLASSES
             for feature in features
@@ -2278,8 +2301,8 @@ def plan_annotations(
             feature = features[index]
             anchor = rim_anchor(
                 frame,
-                float(feature.lat_deg),
-                float(feature.lon_deg),
+                float(latitude[index]),
+                float(longitude[index]),
                 float(feature.diameter_km),
                 terrain=terrain,
                 terrain_level=terrain_level,
@@ -2292,13 +2315,13 @@ def plan_annotations(
                 level = _terrain_level(terrain, frame, terrain_level)
                 height = _mean_landform_height(
                     terrain,
-                    float(feature.lat_deg),
-                    float(feature.lon_deg),
+                    float(latitude[index]),
+                    float(longitude[index]),
                     float(feature.diameter_km),
                     level,
                 )
                 lifted = frame.project(
-                    [float(feature.lat_deg)], [float(feature.lon_deg)], height
+                    [float(latitude[index])], [float(longitude[index])], height
                 )
                 anchor = (float(lifted["x"][0]), float(lifted["y"][0]))
             limit = max(2.0 * float(radius[index]), 8.0 * unit)
@@ -2474,8 +2497,8 @@ def plan_annotations(
         ):
             outline = rim_outline(
                 frame,
-                float(feature.lat_deg),
-                float(feature.lon_deg),
+                float(latitude[index]),
+                float(longitude[index]),
                 float(feature.diameter_km),
                 points=int(outline_points),
                 terrain=(
@@ -2488,10 +2511,11 @@ def plan_annotations(
         items.append(
             Annotation(
                 name_en=feature.name_en,
-                name_zh=feature.name_zh,
+                name_zh=display_chinese_name(feature),
                 kind=feature.kind,
                 lat_deg=float(feature.lat_deg),
                 lon_deg=float(feature.lon_deg),
+                label_center=feature.label_center,
                 diameter_km=float(feature.diameter_km),
                 x=float(x[index]),
                 y=float(y[index]),
@@ -2534,8 +2558,8 @@ def plan_annotations(
             ):
                 outline = rim_outline(
                     frame,
-                    float(feature.lat_deg),
-                    float(feature.lon_deg),
+                    float(latitude[index]),
+                    float(longitude[index]),
                     float(feature.diameter_km),
                     points=int(outline_points),
                     terrain=terrain if group in _TERRAIN_LIFT_CLASSES else None,
@@ -2544,10 +2568,11 @@ def plan_annotations(
             items.append(
                 Annotation(
                     name_en=feature.name_en,
-                    name_zh=feature.name_zh,
+                    name_zh=display_chinese_name(feature),
                     kind=feature.kind,
                     lat_deg=float(feature.lat_deg),
                     lon_deg=float(feature.lon_deg),
+                    label_center=feature.label_center,
                     diameter_km=float(feature.diameter_km),
                     x=float(x[index]),
                     y=float(y[index]),
@@ -2583,9 +2608,10 @@ def plan_annotations(
         related=related,
         terminator_targets=tuple({
             "en": features[index].name_en,
-            "zh": features[index].name_zh,
+            "zh": display_chinese_name(features[index]),
             "lon": features[index].lon_deg,
             "lat": features[index].lat_deg,
+            **label_center_fields(features[index].label_center),
             "class": groups[index],
             "km": features[index].diameter_km,
             "solar_altitude_deg": terminator_altitudes[index],

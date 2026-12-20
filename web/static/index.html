@@ -29,6 +29,7 @@
             <i class="unit">UTC</i>
             <input type="text" id="tz" inputmode="numeric" value="+8" size="3"
                    title="整小时，带符号（+8 / -5）；也可以用 ↑↓ 每次 ±1">
+            <span class="unit">h</span>
           </span>
         </label>
       </div>
@@ -100,6 +101,7 @@
         <dt><span class="zh">下次月出</span><span class="en">Next rise</span></dt><dd id="mi-nextrise">—</dd>
       </dl>
       <div id="moon-rise-set-settings" hidden>
+        <h4>升落与中天设置</h4>
         <label title="选择月轮上缘或月心接触地平线的时刻">升落判据
           <select id="moon-rise-set-limb">
             <option value="upper_limb" selected>月球上缘</option>
@@ -120,6 +122,13 @@
         </label>
         <label class="check" title="开启时按 Stellarium 的标准地平折射修正月出与月落">大气折射
           <input type="checkbox" id="moon-rise-set-refraction" role="switch" checked>
+        </label>
+        <h4>月相示意图</h4>
+        <label class="check" title="按当前天平动勾勒月海和风暴洋，保存月相 PNG 时保留轮廓">月海轮廓
+          <input type="checkbox" id="phase-maria" role="switch" checked disabled>
+        </label>
+        <label class="check" title="按月海和风暴洋的中心与直径勾勒圆形轮廓，随天平动投影到月相示意图和月相 PNG">月海使用圆形轮廓
+          <input type="checkbox" id="phase-maria-round" role="switch" disabled>
         </label>
       </div>
     </section>
@@ -146,11 +155,10 @@
         </dl>
       </div>
     </div>
-    <!-- 实验功能：属于「月相模拟图」这一栏，放在整条月相读数
-         （图 + 文字）的下方，而不是压在 72 px 的月相图下面。 -->
     <div class="experiment-entry-row">
-      <button class="ghost mini experiment-open" id="experiment-open"
-              title="实验功能：月面点太阳高度 / 裸眼3D">实验功能</button>
+      <button class="ghost mini" id="sun-open">月面点太阳高度</button>
+      <button class="ghost mini" id="birthday-open">生日那天的月亮</button>
+      <button class="ghost mini" id="experiment-open">裸眼3D</button>
       <button class="ghost mini" id="calculator-open" aria-controls="calculator-window" aria-expanded="false">计算器</button>
     </div>
 
@@ -252,7 +260,7 @@
                 字号强调
                 <input type="number" id="label-crater-emphasis" min="0" max="8" step="0.5" value="1.5">
               </label>
-              <label class="check inline" title="调整标注显示密度；数字是标签上限与最小可见半径，超过 100 后忽略避让">
+              <label class="check inline" title="按视图大小、缩放和字号自动调整标注上限。手动调节后固定，双击滑块或点击复位恢复自动">
                 密度
                 <input type="range" id="label-density" min="0" max="1.5" step="0.01" value="0.5">
                 <b id="density-value">30</b>
@@ -533,7 +541,8 @@
         <section id="eclipse-settings" role="dialog" aria-label="月食模拟设置" hidden>
           <div class="pane-head">
             <h3 class="workspace-popup-title">月食模拟设置</h3>
-            <a class="eclipse-source" href="https://github.com/LoveDaisy/Umbrelume" target="_blank" rel="noopener noreferrer">实现原理</a>
+            <button type="button" class="ghost mini" id="eclipse-reset" title="恢复月食参数和 HDR 默认值，保留当前模拟模式">复位</button>
+            <a class="simulation-source" href="https://github.com/LoveDaisy/Umbrelume" target="_blank" rel="noopener noreferrer">实现原理</a>
             <button type="button" class="ghost" id="eclipse-close" aria-label="关闭"></button>
           </div>
           <div class="eclipse-choice" title="开启月食模拟时使用 Umbrelume 光谱模型。关闭后显示简易明暗和本影、半影边界。">
@@ -566,11 +575,11 @@
               <input type="range" id="eclipse-ev" min="-4" max="20" step="0.1" value="9.5" aria-label="月食曝光（EV）">
             </label>
           </fieldset>
-          <label class="check inline" title="压暗亮缘并提亮本影，应用于全月面、近景、动画和导出">
+          <label class="check inline" title="融合短、中、长三档曝光，保留亮缘与本影细节，应用于全月面、近景、动画和导出">
             <input type="checkbox" id="eclipse-photo-hdr">
             <span>月食 HDR</span>
           </label>
-          <label class="eclipse-range" title="0% 使用默认曝光。数值越大，压暗亮缘和提亮本影越明显">
+          <label class="eclipse-range" title="0% 使用当前单次曝光，100% 使用三档曝光合成">
             <span>强度</span><output id="eclipse-photo-strength-out" for="eclipse-photo-strength">100%</output>
             <input type="range" id="eclipse-photo-strength" min="0" max="100" step="1" value="100"
                    aria-label="月食 HDR 强度" disabled>
@@ -1491,7 +1500,7 @@
               <select id="anim-kmpx-preset"
                      >
                 <option value="native" data-own="1" selected>原生（按输出）</option>
-                <option value="custom" data-own="1">自定义…</option>
+                <option value="custom">自定义…</option>
               </select>
               <input type="number" id="anim-kmpx" step="0.01" min="0" hidden>
               <span class="unit">km/px</span>
@@ -1547,30 +1556,30 @@
                 <input type="checkbox" id="anim-frames-annotated" disabled><span>单帧带标注和时间戳</span>
               </label>
             </div>
-            <div class="row">
-              <label class="check inline" title="保存时加入地照模拟的效果">
-                <input type="checkbox" id="anim-earthshine" checked>
-                <span>地照</span>
-              </label>
-              <label class="check inline" title="地照增益：1.0 是模拟的亮度值（地照亮度约为阳光的万一）">地照增益
-                <input type="text" id="anim-earthshine-gain" inputmode="decimal" value="1" size="4">
-              </label>
-            </div>
-            <!-- 地貌标注：与整月面/近景保存里的「地貌」是同一个意思，只是这里按
-                 每一帧重新投影。锁定布局把第一帧的排法冻结给整段动画，标注不再
-                 随天平动和月相逐帧漂移。 -->
-            <div class="row">
-              <label class="check inline" title="保存时把月面地貌标注与几何标注一并画进文件">
-                <input type="checkbox" id="anim-annotated">
-                <span>地貌</span>
-              </label>
-              <label class="check inline"
-                     title="锁定第一帧的标注布局：整段动画沿用同一套位置与避让；不锁定时每帧按当时的视角重新排版">
-                <input type="checkbox" id="anim-label-lock">
-                <span>锁定布局</span>
-              </label>
-            </div>
-            <div class="row">
+            <div class="row anim-options">
+              <div class="anim-option-group">
+                <label class="check inline" title="保存时加入地照模拟的效果">
+                  <input type="checkbox" id="anim-earthshine" checked>
+                  <span>地照</span>
+                </label>
+                <label class="check inline" title="地照增益：1.0 是模拟的亮度值（地照亮度约为阳光的万一）">地照增益
+                  <input type="text" id="anim-earthshine-gain" inputmode="decimal" value="1" size="4">
+                </label>
+              </div>
+              <!-- 地貌标注：与整月面/近景保存里的「地貌」是同一个意思，只是这里按
+                   每一帧重新投影。锁定布局把第一帧的排法冻结给整段动画，标注不再
+                   随天平动和月相逐帧漂移。 -->
+              <div class="anim-option-group">
+                <label class="check inline" title="保存时把月面地貌标注与几何标注一并画进文件">
+                  <input type="checkbox" id="anim-annotated">
+                  <span>地貌标注</span>
+                </label>
+                <label class="check inline"
+                       title="锁定第一帧的标注布局：整段动画沿用同一套位置与避让；不锁定时每帧按当时的视角重新排版">
+                  <input type="checkbox" id="anim-label-lock">
+                  <span>锁定布局</span>
+                </label>
+              </div>
               <label class="check inline" title="将当前成像模拟和后期处理参数应用于每帧；与 HDR 互斥">
                 <input type="checkbox" id="anim-process"><span>同步后期处理设置</span>
               </label>
@@ -1652,7 +1661,7 @@
      它不是一张 matplotlib 图，而是同一套 az_el 采样的交互页面：时间标注、
      距角连线、轨迹特写和显示范围都由读者自己调，最后可以整窗存成 PNG。 -->
 <div class="sky-backdrop" id="sky-backdrop" hidden>
-  <div class="sky-window workspace-feature-window" id="sky-window" role="dialog" aria-modal="true"
+  <div class="sky-window workspace-feature-window" id="sky-window" role="dialog"
        aria-labelledby="sky-heading">
     <!-- 八个边框手柄：四条边、四个角，都可以拖动改窗口大小。 -->
     <div class="sky-resize" data-sky-resize="n"></div>
@@ -1788,7 +1797,7 @@
      工具栏按固定的顺序排列：类型、坐标轴、时间、文本、样式、坐标、白色、
      动画，以及只有部分曲线才有的选项。 -->
 <div class="sky-backdrop" id="curve-backdrop" hidden>
-  <div class="sky-window workspace-feature-window" id="curve-window" role="dialog" aria-modal="true"
+  <div class="sky-window workspace-feature-window" id="curve-window" role="dialog"
        aria-labelledby="curve-heading">
     <div class="sky-resize" data-sky-resize="n"></div>
     <div class="sky-resize" data-sky-resize="s"></div>
@@ -2064,7 +2073,7 @@
 <!-- ── 计算器 ────────────────────────────────────────────────────── -->
 <div class="sky-backdrop" id="calculator-backdrop" hidden>
   <div class="sky-window workspace-feature-window" id="calculator-window" role="dialog"
-       aria-modal="true" aria-labelledby="calculator-heading">
+       aria-labelledby="calculator-heading">
     <div class="event-resize" data-event-resize="n"></div>
     <div class="event-resize" data-event-resize="s"></div>
     <div class="event-resize" data-event-resize="e"></div>
@@ -2187,7 +2196,7 @@
 
 <div class="sky-backdrop" id="experiment-backdrop" hidden>
   <div class="sky-window experiment-window workspace-feature-window" id="experiment-window" role="dialog"
-       aria-modal="true" aria-labelledby="experiment-heading">
+       aria-labelledby="experiment-heading">
     <!-- 八个边框手柄：四条边、四个角，都可以拖动改窗口大小。 -->
     <div class="sky-resize" data-sky-resize="n"></div>
     <div class="sky-resize" data-sky-resize="s"></div>
@@ -2198,26 +2207,14 @@
     <div class="sky-resize" data-sky-resize="se"></div>
     <div class="sky-resize" data-sky-resize="sw"></div>
     <header class="sky-head" id="experiment-head">
-      <div class="sky-heading" id="experiment-heading"
-           title="拖动标题栏移动窗口；拖动四边或四角改变大小">实验功能
-        <span class="en">Lab</span></div>
+      <div class="sky-heading" id="experiment-heading">月面点太阳高度</div>
       <div class="sky-head-tools">
         <button class="ghost" id="experiment-reset-view"
                 title="把两轴范围恢复到自动适配（也可双击左图）">坐标复位</button>
-        <button class="ghost icon" id="experiment-close" title="关闭特色功能" aria-label="关闭">×</button>
+        <button class="ghost icon" id="experiment-close" title="关闭月面点太阳高度" aria-label="关闭">×</button>
       </div>
     </header>
-    <div class="experiment-tabs" role="tablist" aria-label="实验功能">
-      <button class="tab" id="experiment-tab-sun" data-experiment-tab="sun"
-              role="tab" aria-selected="true" aria-pressed="true">月面点太阳高度</button>
-      <button class="tab" id="experiment-tab-birthday" data-experiment-tab="birthday"
-              role="tab" aria-selected="false" aria-pressed="false">生日那天的月亮</button>
-      <button class="tab" id="experiment-tab-naked" data-experiment-tab="naked"
-              role="tab" aria-selected="false" aria-pressed="false">裸眼3D</button>
-    </div>
-
-    <section class="experiment-pane" id="experiment-pane-sun" role="tabpanel"
-             aria-labelledby="experiment-tab-sun">
+    <section class="experiment-pane" id="experiment-pane-sun">
       <div class="feature-toolbar">
         <label>月面经度 °E
           <input type="number" id="experiment-lon" value="0" step="0.01">
@@ -2335,8 +2332,26 @@
       </footer>
     </section>
 
-    <section class="experiment-pane experiment-birthday" id="experiment-pane-birthday"
-             role="tabpanel" aria-labelledby="experiment-tab-birthday" hidden>
+  </div>
+</div>
+
+<div class="sky-backdrop" id="birthday-backdrop" hidden>
+  <div class="sky-window workspace-feature-window" id="birthday-window" role="dialog" aria-labelledby="birthday-heading">
+    <div class="event-resize" data-event-resize="n"></div>
+    <div class="event-resize" data-event-resize="s"></div>
+    <div class="event-resize" data-event-resize="e"></div>
+    <div class="event-resize" data-event-resize="w"></div>
+    <div class="event-resize" data-event-resize="ne"></div>
+    <div class="event-resize" data-event-resize="nw"></div>
+    <div class="event-resize" data-event-resize="se"></div>
+    <div class="event-resize" data-event-resize="sw"></div>
+    <header class="sky-head" id="birthday-window-headbar">
+      <div class="sky-heading" id="birthday-heading">生日那天的月亮</div>
+      <div class="sky-head-tools">
+        <button class="ghost icon" id="birthday-close" aria-label="关闭生日那天的月亮">×</button>
+      </div>
+    </header>
+    <section class="experiment-pane experiment-birthday" id="experiment-pane-birthday">
       <div class="feature-toolbar">
         <label>日期时间
           <input type="datetime-local" id="birthday-when" step="60">
@@ -2428,83 +2443,88 @@
       </div>
     </section>
 
-    <section class="experiment-pane experiment-naked" id="experiment-pane-naked"
-             role="tabpanel" aria-labelledby="experiment-tab-naked" hidden>
-    <div class="naked-eye-top">
-      <div class="feature-toolbar">
-        <label>时间
-          <input type="datetime-local" id="naked-eye-time" step="60">
-        </label>
-        <label title="第二张图相对第一张图的时间差，默认 1 小时">时间差
-          <input type="number" id="naked-eye-time-delta" value="1"
-                 step="0.1" min="-720" max="720">
-          <span class="naked-eye-unit">h</span>
-        </label>
-        <button class="ghost mini" id="naked-eye-from-main"
-                title="把时间设为主界面当前时间">同步主界面时间</button>
-        <div class="feature-time-steps" role="group" aria-label="时间步长">
-          <span>时间步长</span>
-          <button class="ghost mini" data-nudge="-1M" data-range="naked-eye">-1M</button>
-          <button class="ghost mini" data-nudge="-1d" data-range="naked-eye">-1d</button>
-          <button class="ghost mini" data-nudge="-1h" data-range="naked-eye">-1h</button>
-          <button class="ghost mini" data-nudge="-1m" data-range="naked-eye">-1m</button>
-          <button class="ghost mini" data-nudge="+1m" data-range="naked-eye">+1m</button>
-          <button class="ghost mini" data-nudge="+1h" data-range="naked-eye">+1h</button>
-          <button class="ghost mini" data-nudge="+1d" data-range="naked-eye">+1d</button>
-          <button class="ghost mini" data-nudge="+1M" data-range="naked-eye">+1M</button>
+  </div>
+</div>
+
+<div class="sky-backdrop" id="naked-eye-backdrop" hidden>
+  <div class="sky-window workspace-feature-window" id="naked-eye-window" role="dialog" aria-labelledby="naked-eye-heading">
+    <div class="event-resize" data-event-resize="n"></div>
+    <div class="event-resize" data-event-resize="s"></div>
+    <div class="event-resize" data-event-resize="e"></div>
+    <div class="event-resize" data-event-resize="w"></div>
+    <div class="event-resize" data-event-resize="ne"></div>
+    <div class="event-resize" data-event-resize="nw"></div>
+    <div class="event-resize" data-event-resize="se"></div>
+    <div class="event-resize" data-event-resize="sw"></div>
+    <header class="sky-head" id="naked-eye-window-headbar">
+      <div class="sky-heading" id="naked-eye-heading">裸眼3D</div>
+      <div class="sky-head-tools">
+        <div class="naked-eye-tools">
+          <div role="group" aria-label="观看方式" class="naked-eye-modes">
+            <button type="button" class="ghost mini" id="naked-eye-cross" aria-pressed="false"
+                    title="左眼看右图，右眼看左图。交叉视线，让两个白点重合。">交叉看</button>
+            <button type="button" class="ghost mini" id="naked-eye-parallel" aria-pressed="true"
+                    title="左眼看左图，右眼看右图。放松视线，让两个白点重合。">平行看</button>
+          </div>
         </div>
-        <label title="两个视点的总间距，单位是地球半径；2 等于地球直径">基线
-          <input type="number" id="naked-eye-baseline" value="4"
-                 min="2" max="20" step="0.5">
-          <span class="naked-eye-unit">× 地球半径</span>
-        </label>
-        <label title="南北极的基线几乎垂直于月球视线，视差最明显；赤道方向随时间可能接近视线">方向
-          <select id="naked-eye-direction">
-            <option value="poles" selected>南北极</option>
-            <option value="equator">赤道 0°/180°</option>
-          </select>
-        </label>
-        <label title="选择两张图采用的高程（DEM）数据源">数据源
-          <select id="naked-eye-source"></select>
-        </label>
-        <label title="每像素对应的月面物理尺度；下拉档位与模拟设置相同">物理分辨率
-          <span class="pick-row">
-            <select id="naked-eye-kmpx-preset"></select>
-            <input type="number" id="naked-eye-kmpx" step="0.01" min="0" hidden>
-          </span>
-        </label>
-        <button class="primary naked-eye-generate" id="naked-eye-generate">生成图片</button>
+        <button class="ghost icon" id="naked-eye-close" aria-label="关闭裸眼3D">×</button>
       </div>
-      <div class="naked-eye-info" id="naked-eye-info">
-        <div class="naked-eye-info-row">
-          <span class="naked-eye-info-key">点1</span>
-          <span id="naked-eye-info-1">—</span>
+    </header>
+    <section class="experiment-pane experiment-naked" id="experiment-pane-naked">
+      <div class="naked-eye-settings">
+        <label title="实际采样受地形源和单眼长边 4096 px 限制。单眼图宽只改变观看尺寸。"><span>物理分辨率</span>
+          <select id="naked-eye-kmpx-preset" aria-label="物理分辨率"><option value="native" data-own="1">自动</option></select>
+          <input type="number" id="naked-eye-kmpx" step="any" min="0" aria-label="自定义物理分辨率" hidden>
+          <span id="naked-eye-unit" hidden>km/px</span>
+        </label>
+        <button type="button" class="ghost mini" id="naked-eye-sync" aria-pressed="false"
+                title="开启后，生成时使用主界面的观测时间和时区。关闭后按地形自动布光。">同步主界面时间</button>
+        <button type="button" class="ghost mini" id="naked-eye-advanced-toggle"
+                aria-expanded="false" aria-controls="naked-eye-advanced">高级设置</button>
+        <div class="naked-eye-generation">
+          <div class="naked-eye-param">
+            <label for="naked-eye-angle" title="左右眼观察方向的总夹角。生成后从实际角度起每格调整 1°，0° 为两眼同图。双击恢复自动。">视角差
+              <input type="range" id="naked-eye-angle" min="0" max="22" step="1" value="0" aria-valuetext="自动">
+            </label>
+            <input type="text" class="naked-eye-value" id="naked-eye-angle-out" inputmode="decimal"
+                   aria-label="视角差（度）" title="输入 0–22，可含小数。留空或双击滑条恢复自动" value="自动">
+          </div>
+          <label title="按屏幕和观看距离微调，让白点轻松重合。双击滑条恢复自动图宽。"><span><span>单眼</span>图宽</span>
+            <input type="range" id="naked-eye-width" min="100" max="660" step="1" value="200">
+            <output for="naked-eye-width" id="naked-eye-size">200 px</output>
+          </label>
+          <button type="button" class="primary" id="naked-eye-generate">生成</button>
         </div>
-        <div class="naked-eye-info-row">
-          <span class="naked-eye-info-key">点2</span>
-          <span id="naked-eye-info-2">—</span>
-        </div>
-        <div class="naked-eye-delta" id="naked-eye-delta">—</div>
       </div>
-    </div>
-    <div class="naked-eye-stage" id="naked-eye-stage">
-      <canvas id="naked-eye-canvas" hidden></canvas>
-      <div class="sky-empty" id="naked-eye-empty">—</div>
-    </div>
-    <footer class="naked-eye-save">
-      <span class="naked-eye-status" id="naked-eye-status">—</span>
-      <label class="check inline" title="按长边或短边指定保存图片的分辨率">
-        保存分辨率
-        <select id="naked-eye-save-ref">
-          <option value="long" selected>长边</option>
-          <option value="short">短边</option>
-        </select>
-        <input type="number" id="naked-eye-save-px" value="2400"
-               min="320" max="10000" step="10">
-        <span class="unit">px</span>
-      </label>
-      <button class="gold" id="naked-eye-save" disabled>保存图像</button>
-    </footer>
+      <div id="naked-eye-advanced" class="naked-eye-settings" hidden>
+        <label title="以选区方向为 0°，顺时针旋转月面。双击恢复 0°。"><span>旋转<span>角度</span></span>
+          <input type="range" id="naked-eye-rotation" min="0" max="360" step="5" value="0">
+          <output for="naked-eye-rotation" id="naked-eye-rotation-out">0°</output>
+        </label>
+        <label title="相对选区中心的地平面，15° 为低角度斜视，90° 为俯视。双击恢复 90°。"><span><span>视角</span>高度</span>
+          <input type="range" id="naked-eye-elevation" min="15" max="90" step="5" value="90">
+          <output for="naked-eye-elevation" id="naked-eye-elevation-out">90°</output>
+        </label>
+        <div class="naked-eye-param">
+          <label for="naked-eye-relief" title="按月球参考面缩放地形高差，1 倍是真实起伏。双击恢复 1 倍。"><span>高程<span>夸张</span></span>
+            <input type="range" id="naked-eye-relief" min="0.5" max="5" step="0.1" value="1" aria-valuetext="1×">
+          </label>
+          <input type="text" class="naked-eye-value" id="naked-eye-relief-out" inputmode="decimal"
+                 aria-label="高程夸张（倍）" title="输入 0.5–5，留空恢复 1 倍" value="1×">
+        </div>
+      </div>
+      <div class="naked-eye-stage" id="naked-eye-stage">
+        <div class="naked-eye-pair" id="naked-eye-pair" hidden>
+          <div><canvas id="naked-eye-first" aria-label="左侧月面"></canvas></div>
+          <div><canvas id="naked-eye-second" aria-label="右侧月面"></canvas></div>
+        </div>
+        <div class="sky-empty" id="naked-eye-empty" role="status">—</div>
+      </div>
+      <footer class="naked-eye-save">
+        <span class="naked-eye-status" id="naked-eye-status" role="status"></span>
+        <button class="gold" id="naked-eye-save" disabled
+                title="按当前观看顺序保存原分辨率 PNG 双图，不含辅助白点">保存图像</button>
+      </footer>
     </section>
   </div>
 </div>
@@ -2512,7 +2532,7 @@
 <!-- ── 事件预报的表格窗口：可导出 CSV，也可导入同格式的 CSV 作为事件列表。
      导入后的行和预报行一样双击把主界面时间设到那一刻。 ─────────────────── -->
 <div class="event-backdrop" id="event-window-backdrop" hidden>
-  <div class="event-window" id="event-window" role="dialog" aria-modal="true"
+  <div class="event-window" id="event-window" role="dialog"
        aria-labelledby="event-window-heading">
     <div class="event-resize" data-event-resize="n"></div>
     <div class="event-resize" data-event-resize="s"></div>
@@ -2567,7 +2587,7 @@
 </div>
 
 <div class="event-backdrop" id="clair-editor-backdrop" hidden>
-  <div class="event-window" id="clair-editor" role="dialog" aria-modal="true"
+  <div class="event-window" id="clair-editor" role="dialog"
        aria-labelledby="clair-editor-heading">
     <div class="event-resize" data-event-resize="n"></div>
     <div class="event-resize" data-event-resize="s"></div>
@@ -2624,6 +2644,8 @@
          aria-labelledby="real-sky-heading" hidden>
   <header class="pane-head">
     <h3 class="workspace-popup-title" id="real-sky-heading">天空设置</h3>
+    <button type="button" class="ghost mini" id="real-sky-reset" title="恢复天空参数默认值">复位</button>
+    <a class="simulation-source" href="https://github.com/LoveDaisy/Cerulea" target="_blank" rel="noopener noreferrer">实现原理</a>
     <button type="button" class="ghost workspace-action" id="real-sky-close" aria-label="关闭">×</button>
   </header>
   <div class="real-sky-fields">
@@ -2662,7 +2684,6 @@
       <output id="real-sky-ev-out" for="real-sky-ev">0.0 EV</output>
     </label>
   </div>
-  <footer><button type="button" class="ghost mini" id="real-sky-reset">恢复默认值</button></footer>
 </section>
 
 <script src="/static/app.js"></script>

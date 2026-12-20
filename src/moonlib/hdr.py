@@ -1181,13 +1181,12 @@ def sdr_hdr_pair(render: Any, *, stops: float = 3.0) -> Tuple[np.ndarray, np.nda
         return sdr.astype(np.float32), linear * (2.0 ** stops_value)
     highlights = float(stats.get("eclipse_highlight_strength", 0.0))
     if highlights > 0.0:
-        from .moonview import eclipse_highlight_rolloff, eclipse_photo_exposure
+        from .moonview import eclipse_photo_exposure
 
         if not np.any(linear > 0.0) or not np.any(sdr > 0.0):
             raise MoonlibError("The eclipse frame is black; it has no HDR rendition.")
         strength = float(stats.get("eclipse_hdr_strength", 0.0))
-        linear = eclipse_photo_exposure(linear, strength)
-        hdr = eclipse_highlight_rolloff(linear, highlights, 2.0 ** stops_value)
+        hdr = eclipse_photo_exposure(linear, strength, highlights=highlights, ceiling=2.0 ** stops_value)
         return sdr.astype(np.float32), hdr.astype(np.float32)
 
     # The anchor is the bright end of the *scene*, and the HDR rendition puts it

@@ -36,7 +36,7 @@ from .encode import resize_frame, smooth_frame, write_mp4
 from .errors import MoonlibError
 from .models import MoonRenderSettings, Viewpoint
 from .moonview import (
-    _paint_eclipse_diagram, eclipse_highlight_rolloff, eclipse_photo_exposure, region_terrain, render_moon,
+    _paint_eclipse_diagram, eclipse_photo_exposure, region_terrain, render_moon,
     render_region, view_geometry,
 )
 from .observer import Observer
@@ -605,12 +605,12 @@ def _linear_frame(item: Any, stops: float = 3.0) -> Any:
     scale = float(stats.get("exposure_scale", 1.0))
     total = np.asarray(sunlit, dtype=np.float64) + np.asarray(earthshine, dtype=np.float64)
     strength = float(stats.get("eclipse_hdr_strength", 0.0))
-    exposed = eclipse_photo_exposure(total * scale, strength)
-    _paint_eclipse_diagram(exposed, getattr(render, "eclipse_overlay", None))
     ceiling = 2.0 ** float(stops)
     highlights = float(stats.get("eclipse_highlight_strength", 0.0))
+    exposed = eclipse_photo_exposure(total * scale, strength, highlights=highlights, ceiling=ceiling)
+    _paint_eclipse_diagram(exposed, getattr(render, "eclipse_overlay", None))
     if highlights > 0.0:
-        return eclipse_highlight_rolloff(exposed, highlights, ceiling)
+        return exposed
     return exposed * ceiling
 
 

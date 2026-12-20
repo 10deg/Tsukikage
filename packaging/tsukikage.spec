@@ -43,7 +43,7 @@ if not BUILD_DIR.is_absolute():
     # ``TSUKIKAGE_BUILD_DIR=out/windows-service`` writes and reads the same file.
     BUILD_DIR = (ROOT / BUILD_DIR).resolve()
 VERSION_FILE = ROOT / "src" / "moonlib" / "_version.py"
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 try:
     match = re.search(r'__version__\s*=\s*"([^"]+)"', VERSION_FILE.read_text(encoding="utf-8"))
     if match:
@@ -197,7 +197,7 @@ for dest in bundled:
             or path.name in {"clair_obscur_user.csv", "map_photos_dir.json"}
             or (path.suffix == ".conf" and dest.startswith("web/") and dest != "web/settings/default.conf")):
         raise SystemExit(f"External or personal data in executable: {dest}")
-for dest in ("web/static/moon-ui.css", "web/static/cerulea/manifest.json",
+for dest in ("web/map/crater_labels_v5_1.csv", "web/static/moon-ui.css", "web/static/cerulea/manifest.json",
              "web/static/cerulea/transmission.bin", "web/static/cerulea/twilight.bin",
              "moonlib/data/umbrelume/manifest.json", "moonlib/data/umbrelume/data/common.bin.gz",
              "moonlib/data/moon_outlines.geojson"):

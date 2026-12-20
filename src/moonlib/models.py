@@ -1275,6 +1275,8 @@ class SurfaceFeature:
     """
     lunar100_significance: str = ""
     """The one-line significance the Lunar 100 gives the item, if any."""
+    label_center: Optional[Tuple[float, float]] = None
+    """Optional display (longitude, latitude). The published coordinates stay intact."""
 
     @property
     def radius_km(self) -> float:

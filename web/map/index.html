@@ -17,7 +17,7 @@
     <div class="brand moon-bar" title="Tsukikage">
       <img class="moon-mark" src="/static/tsukikage-logo.png" alt="">
       <h1>月面地图</h1>
-      <span class="map-version" id="map-version">1.3.2</span>
+      <span class="map-version" id="map-version">1.3.3</span>
       <button class="map-icon-button ghost" type="button" id="map-layout-reset" title="恢复默认工作区布局" aria-label="恢复默认工作区布局">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM8 5v14m8-14v14"/></svg>
       </button>
@@ -36,7 +36,7 @@
         </div>
       </header>
       <div class="map-window-body" id="map-observer">
-        <div class="grid2 map-observer-position">
+        <div class="observer-row map-observer-position">
           <label>纬度 °<span id="map-lat-hemi">N</span> <span class="en">Latitude</span>
             <input id="light-lat" type="number" min="-90" max="90" step="0.1" value="30"
                    title="正数北纬，负数南纬">
@@ -48,17 +48,14 @@
           <label>海拔 m
             <input id="light-height" type="number" step="any" value="0" title="观测点海拔，单位为米">
           </label>
-          <label>时区 <span class="en">Time zone</span>
-            <span class="tz-field">
-              <i class="unit">UTC</i>
-              <input id="light-tz" type="text" inputmode="numeric" value="+8" size="3"
-                     title="整小时，带符号（+8 / -5）">
-            </span>
-          </label>
         </div>
-        <div class="grid2 map-observer-time">
+        <div class="observer-row map-observer-time">
           <label>观测时间 <span class="en">Date and time</span>
             <input id="light-when" type="datetime-local" step="60">
+          </label>
+          <label>时区 UTC<span class="en"> Time zone</span>
+            <input id="light-tz" type="text" inputmode="numeric" value="+8" size="3"
+                   title="整小时，带符号（+8 / -5）">
           </label>
         </div>
         <div class="row time-nudge" id="light-nudges" role="group" aria-label="时间步长">
@@ -94,16 +91,6 @@
         </div>
       </header>
       <div class="map-window-body" id="map-display">
-        <label class="field" id="low-sun-direction-row"
-               title="仅适用低角度光照的局部光源方向">
-          <span>光源方向</span>
-          <select id="low-sun-direction" disabled>
-            <option value="E">东</option>
-            <option value="S">南</option>
-            <option value="W" selected>西</option>
-            <option value="N">北</option>
-          </select>
-        </label>
         <label class="field projection-field">
           <span>投影</span>
           <select id="projection">
@@ -136,12 +123,24 @@
             <span>低角度光照</span>
           </label>
         </div>
-        <label class="field" title="只调整底图亮度，不影响地貌标注与照片">
-          <span>底图亮度</span>
+        <label class="field" id="low-sun-direction-row"
+               title="仅适用低角度光照的局部光源方向">
+          <span>光源方向</span>
+          <select id="low-sun-direction" disabled>
+            <option value="E">东</option>
+            <option value="S">南</option>
+            <option value="W" selected>西</option>
+            <option value="N">北</option>
+          </select>
+        </label>
+        <div class="field brightness-field" title="只调整底图亮度，不影响地貌标注与照片">
+          <span><label for="base-brightness">底图亮度</label></span>
           <input id="base-brightness" type="range" min="0.4" max="3" step="0.05" value="1"
                  title="双击复位到 100%">
           <output id="base-brightness-value" for="base-brightness">100%</output>
-        </label>
+          <button id="base-brightness-reset" class="ghost mini" type="button"
+                  aria-label="复位底图亮度" title="复位底图亮度">复位</button>
+        </div>
         <label class="field" title="调整底图明暗对比">
           <span>对比度</span>
           <input id="map-contrast" type="range" min="0.5" max="2" step="0.1" value="1"
@@ -284,13 +283,6 @@
   <div class="map-tools">
     <header class="map-header" id="map-header">
       <div class="map-find moon-bar">
-        <form class="search" id="search-form" autocomplete="off">
-          <input id="search-input" type="search" aria-controls="search-results" placeholder="搜索地貌" aria-label="搜索地貌">
-          <button type="submit" class="map-icon-button" aria-label="搜索" title="搜索地貌">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg>
-          </button>
-          <div class="search-results" id="search-results" role="group" aria-label="地貌搜索结果" hidden></div>
-        </form>
         <div class="map-label-bar" id="map-label-bar" role="group" aria-label="地貌标注">
           <button type="button" id="labels-toggle" aria-pressed="true"
                   title="显示或隐藏全部地貌标注：名称、点与轮廓">
@@ -299,15 +291,22 @@
                   aria-controls="annot-detail" aria-expanded="false"
                   aria-label="地貌标注设置" title="展开或收起地貌标注设置"></button>
         </div>
+        <form class="search" id="search-form" autocomplete="off">
+          <input id="search-input" type="search" aria-controls="search-results" placeholder="搜索地貌" aria-label="搜索地貌">
+          <button type="submit" class="map-icon-button" aria-label="搜索" title="搜索地貌">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg>
+          </button>
+          <div class="search-results" id="search-results" role="group" aria-label="地貌搜索结果" hidden></div>
+        </form>
       </div>
       <div class="map-annotation-home" id="map-annotation-home">
         <section class="map-window annot-detail" id="annot-detail" data-map-window="tools" aria-label="标注选项" hidden>
           <div class="map-window-head" id="annot-detail-head" title="拖动移动标注选项">
             <svg class="map-window-grip" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01m6 0h.01M9 12h.01m6 0h.01M9 19h.01m6 0h.01"/></svg>
-            <label class="check inline density-field" title="标注密度：百分比越低，画面上的名字越少">
-              密度 <input type="range" id="label-density" min="0" max="4" step="0.01" value="0.5"
-                           title="超过 300% 自动停用避让；100% 与 300% 处有断点；拉到 MAX 显示全部地貌">
-              <b id="density-value">50%</b>
+            <label class="check inline density-field" title="密度随视野自动调整，手动调节后固定，点击复位恢复自动调整">
+              密度 <input type="range" id="label-density" min="0" max="4" step="0.01" value="0.15"
+                           title="手动调节后固定，点击复位恢复自动。双击设为 100%，拉到 MAX 显示全部地貌">
+              <b id="density-value">15%</b>
             </label>
             <button type="button" class="ghost mini" id="map-label-reset"
                     title="把所有地貌标注设置与分类开关复位">复位</button>
@@ -320,7 +319,7 @@
             <button id="map-classes-open" aria-controls="map-label-classes" aria-expanded="false">地貌分类</button>
             <button id="map-geometry-open" aria-controls="mark-bar" aria-expanded="false">几何标注</button>
             <button id="manual-clear" class="map-icon-button" aria-label="清空手动标记"
-                    title="清空手动标记（Shift + 点击添加，拖动移动，双击编辑）" disabled>
+                    title="清空手动标记（Shift + 点击添加，拖动文字移动，双击编辑）" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 12c-1.6 3.1-5 6.4-5 6.4S3 12.6 3 8a6 6 0 1 1 12 0"/><circle cx="9" cy="8" r="2"/><path d="m15 15 6 6m0-6-6 6"/></svg>
             </button>
             <button id="annot-detail-fold" aria-label="收起标注选项" title="收起标注选项" aria-controls="annot-detail" class="map-icon-button">
@@ -375,7 +374,7 @@
               <legend>地貌轮廓</legend>
               <div class="annotation-row">
                 <label class="check inline" title="按 IAU 轮廓数据绘制地貌边界：环形坑画圆，月溪与山脊沿线，月海等画区域边界"> <input type="checkbox" id="outline-toggle" checked> <span>轮廓</span> </label>
-                <button type="button" class="cls-chip" id="crater-only-outlines" aria-pressed="false">仅环形坑轮廓</button>
+                <label class="check inline"><input type="checkbox" id="crater-only-outlines"><span>仅环形坑轮廓</span></label>
               </div>
               <div class="annotation-row">
                 <label class="check inline" title="设置环形地貌的轮廓线"> 线条 <input type="color" id="outline-color" value="#b4d6ff"> <input type="number" id="outline-width" aria-label="轮廓线宽 px" min="0.2" max="4" step="0.1" value="1"> <select id="outline-style" aria-label="轮廓线型"> <option value="solid" selected>实线</option> <option value="dash">虚线</option> <option value="dot">点线</option> <option value="none">不画</option> </select> </label>
@@ -478,11 +477,11 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8v9h18V8M9 12v5m6-5v5"/></svg>
             </button>
             <button id="zoom-out" aria-label="缩小" title="缩小">−</button>
-            <span id="zoom-label" title="瓦片层级与视图放大倍数">1×</span>
+            <span id="zoom-label"><span class="zoom-level"></span><button id="zoom-factor" class="zoom-factor" type="button" disabled title="双击按底图原始像素显示（100%）">1×</button></span>
             <button id="zoom-in" aria-label="放大" title="放大">+</button>
             <div class="header-view-actions">
               <button class="ghost mini map-icon-button" id="fit"
-                      title="把视图中心与缩放复位到整个月面" aria-label="视角复位">
+                      title="复位视图中心和缩放，平面地图按高度铺满" aria-label="视角复位">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg><span>视角复位</span>
               </button>
               <button type="button" class="map-icon-button" id="map-fullscreen" aria-label="全屏" aria-pressed="false"
@@ -564,6 +563,13 @@
       <header class="map-window-head" id="map-window-moon-head" title="拖动标题移动月球信息">
         <h2>月球信息</h2>
         <div class="map-window-actions">
+          <button type="button" class="map-icon-button" id="map-moon-settings-open" popovertarget="map-moon-settings"
+                  aria-label="升落与中天设置" title="升落与中天设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/>
+              <circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>
+            </svg>
+          </button>
           <button type="button" class="map-fold map-icon-button" id="map-window-moon-fold" data-map-fold
                   aria-controls="map-moon-body" aria-expanded="true"
                   aria-label="折叠月球信息" title="折叠月球信息"></button>
@@ -580,13 +586,20 @@
           <dt>相位角</dt><dd id="mi-map-phase-angle">—</dd>
           <dt>月龄</dt><dd id="mi-map-age">—</dd>
         </dl>
+        <dl class="readout" id="map-moon-events">
+          <dt>月出</dt><dd id="mi-map-rise">—</dd>
+          <dt>中天</dt><dd id="mi-map-transit">—</dd>
+          <dt>中天高度</dt><dd id="mi-map-transit-alt">—</dd>
+          <dt>月落</dt><dd id="mi-map-set">—</dd>
+          <dt>下次月出</dt><dd id="mi-map-nextrise">—</dd>
+        </dl>
         <button type="button" class="caret map-detail-toggle" id="moon-info-toggle" data-map-fold
                 aria-controls="map-moon-extra" aria-expanded="false">详细信息</button>
         <dl class="readout" id="map-moon-extra" hidden>
           <dt>天平动</dt><dd id="mi-map-libration">—</dd>
           <dt>日下点</dt><dd id="mi-map-subsolar">—</dd>
           <dt>余经度</dt><dd id="mi-map-colong">—</dd>
-          <dt>地心距 / 站心距</dt><dd id="mi-map-dist">—</dd>
+          <dt>距离</dt><dd id="mi-map-dist">—</dd>
           <dt>视直径</dt><dd id="mi-map-diam">—</dd>
           <dt>高度</dt><dd id="mi-map-alt">—</dd>
           <dt>方位角</dt><dd id="mi-map-az">—</dd>
@@ -601,9 +614,6 @@
     </section>
     <section class="map-window info-panel" id="map-window-info" data-map-window="right" aria-label="右栏">
       <header class="map-window-head" id="map-window-info-head" title="拖动标题移动右栏">
-        <svg class="map-window-grip" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9 5h.01m6 0h.01M9 9.7h.01m6 0h.01M9 14.3h.01m6 0h.01M9 19h.01m6 0h.01"/>
-        </svg>
         <div class="info-tabs tabs" id="right-tabs" role="group" aria-label="右栏标签页">
           <button class="tab" id="tab-selection" data-panel="selection" aria-controls="right-selection" aria-pressed="true">选中对象</button>
           <button class="tab" id="tab-photos" data-panel="photos" aria-controls="right-photos" aria-pressed="false">照片库</button>
@@ -628,7 +638,7 @@
             <dt>经度</dt><dd id="fact-lon">—</dd>
             <dt>纬度</dt><dd id="fact-lat">—</dd>
             <dt>高程</dt><dd id="fact-elevation">—</dd>
-            <dt>缩放</dt><dd id="fact-zoom">—</dd>
+            <dt>缩放</dt><dd id="fact-zoom"><span class="zoom-level"></span><button id="fact-zoom-factor" class="zoom-factor" type="button" disabled title="双击按底图原始像素显示（100%）">1×</button></dd>
           </dl>
 
         </div>
@@ -637,10 +647,9 @@
           <section class="group photo-library">
             <div class="photo-filters" id="photo-filters">
               <div class="row photo-date-row">
-                <span class="row-label">日期</span>
-                <input type="date" id="photo-filter-date-start" title="照片拍摄日期下限">
+                <input type="date" id="photo-filter-date-start" aria-label="照片拍摄日期下限" title="照片拍摄日期下限">
                 <span class="filter-dash">–</span>
-                <input type="date" id="photo-filter-date-end" title="照片拍摄日期上限">
+                <input type="date" id="photo-filter-date-end" aria-label="照片拍摄日期上限" title="照片拍摄日期上限">
               </div>
               <div class="row">
                 <span class="row-label">月龄</span>
@@ -710,6 +719,7 @@
         </div>
 
         <div class="right-actions" id="right-actions">
+          <button type="button" id="manual-clear-right" hidden disabled title="清除全部手动标记">清除标记点</button>
           <button type="button" id="map-copy-link" title="复制带当前视角坐标的链接">复制视图链接</button>
           <button type="button" id="copy-coords" title="复制鼠标所在位置的月面坐标">复制坐标</button>
           <button type="button" id="clear-selection" title="取消当前选中的地貌">取消选中</button>
@@ -722,6 +732,36 @@
   <div class="map-window-layer" id="map-window-layer"></div>
 </main>
 
+<section id="map-moon-settings" popover="auto" aria-labelledby="map-moon-settings-title">
+  <header>
+    <h4 id="map-moon-settings-title">升落与中天设置</h4>
+    <button type="button" class="map-icon-button" popovertarget="map-moon-settings" popovertargetaction="hide" aria-label="关闭设置">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </header>
+  <label title="选择月轮上缘或月心接触地平线的时刻">升落判据
+    <select id="moon-rise-set-limb">
+      <option value="upper_limb" selected>月球上缘</option>
+      <option value="center">月心</option>
+    </select>
+  </label>
+  <label title="上缘高度按视半径计算。固定视直径 34′ 时取半径 17′">月面视直径
+    <select id="moon-rise-set-diameter">
+      <option value="apparent" selected>随距离变化</option>
+      <option value="fixed_34_arcmin">固定 34′</option>
+    </select>
+  </label>
+  <label title="选择月心经过当地子午线或在本次运行中达到最高点的时刻">中天判据
+    <select id="moon-transit-definition">
+      <option value="meridian" selected>过子午线</option>
+      <option value="highest">最高点</option>
+    </select>
+  </label>
+  <label class="check" title="开启时按 Stellarium 的标准地平折射修正月出与月落">大气折射
+    <input type="checkbox" id="moon-rise-set-refraction" role="switch" checked>
+  </label>
+</section>
+
 <dialog id="mark-editor" aria-labelledby="mark-title">
   <form id="mark-form">
     <div class="map-window-head"><h2 id="mark-title">手动标记</h2></div>
@@ -732,6 +772,10 @@
       <div class="mark-options">
         <label>颜色 <input id="mark-color" type="color"></label>
         <label><input id="mark-bold" type="checkbox"> 粗体</label>
+      </div>
+      <div class="mark-options">
+        <label>描边 <input id="mark-stroke" type="color"></label>
+        <label title="设为 0 关闭文字描边">宽度 px <input id="mark-stroke-width" type="number" min="0" max="6" step="0.1" required></label>
       </div>
       <div class="mark-options">
         <button type="button" id="mark-cancel">取消</button>

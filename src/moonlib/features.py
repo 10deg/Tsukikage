@@ -40,6 +40,7 @@ __all__ = [
     "PRIORITY_FEATURES_FILE",
     "display_note",
     "load_features",
+    "load_crater_labels",
     "load_nomenclature_meta",
     "load_priority_features",
     "feature_names",
@@ -95,6 +96,29 @@ def display_note(note: Optional[str]) -> str:
 
 def _normal_name(name: Any) -> str:
     return " ".join(str(name or "").split()).casefold()
+
+
+def load_crater_labels(path: Path) -> Dict[str, Dict[str, float]]:
+    """Read optional display centres keyed by IAU Feature ID, separately from the catalogue."""
+    centres = {}
+    seen = set()
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream, strict=True):
+                fid = row["feature_id"]
+                if not fid or not fid.isdecimal() or fid in seen:
+                    raise ValueError(f"invalid or repeated feature ID {fid!r}")
+                seen.add(fid)
+                if row["source"] == "map":
+                    continue  # Use the live catalogue, not the frozen base columns.
+                lon, lat = float(row["label_lon"]), float(row["label_lat"])
+                if (row["source"] not in ("trial", "v5")
+                        or not (-180 <= lon <= 180 and -90 <= lat <= 90)):
+                    raise ValueError(f"invalid label for {fid}")
+                centres[fid] = {"lon": lon, "lat": lat}
+    except (OSError, KeyError, ValueError, TypeError, csv.Error):
+        return {}
+    return centres
 
 
 def load_nomenclature_meta(path: Optional[Any] = None) -> Dict[str, Dict[str, str]]:
